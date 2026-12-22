@@ -57,7 +57,7 @@ npx --yes serve dist -l 8188
 
 ## GitHub 与交付状态
 
-本地已执行过 npm ci、npm test、npm run build。此前用 gh 调用建仓接口返回 401，最近查询目标仓库返回 404，不能证明私有仓库不存在。尚未确认远端创建或推送成功。原独立仓库的 origin 已指向 https://github.com/god2father/pelican-ride-3d.git 。源代码默认私有，公开访问仅指体验页面。
+本地已执行过 npm ci、npm test、npm run build。使用 ZIP 交接时，请先核对远端最新提交。GitHub 的 404 也可能表示当前账号没有私有仓库权限。原独立仓库的 origin 已指向 https://github.com/god2father/pelican-ride-3d.git 。源代码默认私有，公开访问仅指体验页面。
 
 ~~~sh
 git status -sb
@@ -68,3 +68,4 @@ gh repo view god2father/pelican-ride-3d
 ~~~
 
 确认账号是 god2father 并且目标仓库不存在后，可执行 gh repo create god2father/pelican-ride-3d --private 。原仓库已有 origin，无需再次添加。先 git fetch origin 并检查远端分支；仅空仓库或可快进时执行 git push -u origin main 。比较 git rev-parse HEAD 与 git ls-remote origin refs/heads/main。不要强推，不要把一次性授权码或令牌写入文档。上传源码与发布网页是两件事。
+
