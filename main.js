@@ -78,6 +78,15 @@ $('input').oninput=e=>$('output').value=e.target.value+' km/h'
 $('#play').onclick=function(){run=!run;this.textContent=run?'Ⅱ':'▶';this.ariaLabel=run?'暂停':'继续'}
 $('#bell').onclick=()=>{audio??=new AudioContext();for(let i of [0,.14]){let o=audio.createOscillator(),g=audio.createGain(),n=audio.currentTime+i;o.frequency.value=i?1520:1890;g.gain.setValueAtTime(.13,n);g.gain.exponentialRampToValueAtTime(.0001,n+.8);o.connect(g).connect(audio.destination);o.start(n);o.stop(n+.81)}}
 let clock=new T.Clock()
+const _qs=new URLSearchParams(location.search)
+const _bench=_qs.get('bench')
+const _benchStart=performance.now()
+let _benchPrev=_benchStart,_benchFrames=[],_benchMaxMs=0,_benchCycleIdx=0,_benchCycleLast=_benchStart,_benchMemStart=performance.memory?.usedJSHeapSize||0,_benchHud=null
+if(_bench){
+ _benchHud=document.createElement('div')
+ _benchHud.style.cssText='position:fixed;top:10px;left:50%;transform:translateX(-50%);background:rgba(11,25,45,.88);color:#ffdf89;font:12px monospace;padding:6px 12px;border-radius:12px;border:1px solid #ffffff45;z-index:99;pointer-events:none;white-space:nowrap'
+ document.body.append(_benchHud)
+}
 r.setAnimationLoop(()=>{
 let dt=Math.min(.05,clock.getDelta());if(run)t+=dt*$('input').value*.27
 let a=t*.65;drive.rotation.z=-a;ride(bike,t*.85);const transition=breeze(run?dt:0,bike,dt)
@@ -90,4 +99,52 @@ f.position.set(x,y,z)
 let A=[-.4,2.54+body.position.y,z],B=[x-.09,y+.12,z],dx=B[0]-A[0],dy=B[1]-A[1],d=Math.hypot(dx,dy),k=Math.sqrt(.99**2-d*d/4)/d,K=[A[0]+dx/2-dy*k,A[1]+dy/2+dx*k,z]
 fit(u,A,K);fit(v,K,B);fit(q,[0,.94,i*.21],[x,y,i*.24])
 }
-ctrl.update();render(transition)})
+ctrl.update();render(transition)
+if(_benchHud){
+ const now=performance.now(),ms=now-_benchPrev;_benchPrev=now
+ if(now-_benchStart>3000){
+  _benchFrames.push(ms);if(_benchFrames.length>120)_benchFrames.shift()
+  if(ms>_benchMaxMs)_benchMaxMs=ms
+  const sorted=[..._benchFrames].sort((x,y)=>x-y)
+  const medMs=sorted[sorted.length>>1]||ms
+  const fps=medMs>0?(1000/medMs).toFixed(1):'0.0'
+  const memNow=performance.memory?.usedJSHeapSize||0
+  const memText=memNow?` | heap ${(memNow/1048576).toFixed(1)}MB (Δ${((memNow-_benchMemStart)/1048576).toFixed(1)})`:''
+  _benchHud.textContent=`FPS中位 ${fps} | 中位 ${medMs.toFixed(1)}ms | 最长 ${_benchMaxMs.toFixed(1)}ms | 采样 ${_benchFrames.length}${memText}`
+ }else{
+  _benchHud.textContent=`预热中... ${((now-_benchStart)/1000).toFixed(1)}s`
+ }
+ if(_bench==='cycle'&&_benchCycleIdx<21&&now-_benchCycleLast>1200){
+  _benchCycleLast=now;_benchCycleIdx++
+  const sel=$('select');sel.value=String(_benchCycleIdx%7);sel.onchange?.()
+ }
+}})
+globalThis.__pelican={
+ cam,ctrl,bike,scene,
+ setTime(v){t=v},
+ setPaused(b){run=!b;const btn=$('#play');btn.textContent=run?'Ⅱ':'▶';btn.ariaLabel=run?'暂停':'继续'},
+ setRiderVisible(b){bike.visible=b},
+ setCamera(pos,target){cam.position.set(...pos);ctrl.target.set(...target);ctrl.update()},
+ getState:()=>({t,run,speed:+$('input').value,camPos:cam.position.toArray(),target:ctrl.target.toArray(),bikePos:bike.position.toArray(),sceneLabel:$('small').textContent})
+}
+// 可选 URL 查询参数：便于同机位复核与自动化回归（不影响默认打开体验）
+if(_qs.has('t'))t=parseFloat(_qs.get('t'))||0
+if(_qs.get('paused')==='1')globalThis.__pelican.setPaused(true)
+if(_qs.get('rider')==='0')bike.visible=false
+if(_qs.has('cam')){
+ const cp=_qs.get('cam').split(',').map(Number)
+ if(cp.length===3&&cp.every(Number.isFinite))cam.position.set(...cp)
+}
+if(_qs.has('target')){
+ const tg=_qs.get('target').split(',').map(Number)
+ if(tg.length===3&&tg.every(Number.isFinite))ctrl.target.set(...tg)
+}
+ctrl.update()
+if(_qs.has('scene')){
+ const idx=parseInt(_qs.get('scene'),10)
+ if(idx>=0&&idx<=6){
+  const sel=$('select')
+  sel.value=String(idx)
+  sel.onchange?.()
+ }
+}

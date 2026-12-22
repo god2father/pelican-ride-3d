@@ -13,16 +13,13 @@ export function photography(r,scene,cam,bike){
  float depth(sampler2D depthMap,vec2 p){return 10./(100.-texture2D(depthMap,p).r*99.9);}
  vec3 grade(sampler2D photo,sampler2D depthMap,vec3 bg){
  vec4 base=texture2D(photo,v);if(base.a<.001)return bg;
- float z=depth(depthMap,v),blur=smoothstep(2.4,10.,abs(z-focus))*1.95;
- vec3 col=base.rgb*3.;float weight=3.,occlusion=0.;
+ float z=depth(depthMap,v),occlusion=0.;
  for(int i=0;i<10;i++){
  float a=float(i)*2.4;vec2 off=vec2(cos(a),sin(a))/resolution;
  float dz=z-depth(depthMap,v+off*(2.+float(i)*.78));
  occlusion+=smoothstep(.045,.26,dz)*(1.-smoothstep(.32,.95,dz));
- vec4 tap=texture2D(photo,v+off*(.19+blur));
- col+=tap.rgb;weight+=tap.a;
  }
- col=col/weight*(1.-.045*occlusion);
+ vec3 col=base.rgb*(1.-.045*occlusion);
  col*=vec3(1.055,1.,.955)*(1.-.39*dot(v-.5,v-.5));
  col=col*(1.+col*.34)/(1.+col*.62);
  return mix(bg,col,base.a);

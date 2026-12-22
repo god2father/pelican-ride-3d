@@ -1,6 +1,12 @@
 import {distance,slope} from './route.js'
 import {atmosphere} from './atmosphere.js'
 import * as T from 'three'
+export function edge(x,z){
+ const {max,min,abs,sin,cos}=Math
+ const k=T.MathUtils.smoothstep(max(abs(x),abs(z)),6.12,7)
+ const cut=.052*T.MathUtils.smoothstep(min(abs(x),abs(z)),5.96,7)+.009*sin(3*x+2*z)+.005*cos(7*x-z)
+ return [x*(1-cut*k),z*(1-cut*k)]
+}
 export function landscape(scene,sun){
 let seed=47
 const rnd=()=> (seed=seed*16807%2147483647)/2147483647
@@ -9,11 +15,6 @@ const wave=(x,z)=>sin(x*1.12+.55*sin(z*2)+z*.61)+.58*cos(z*1.73-x*.31)+.22*sin(3
 const height=(x,z)=>slope(x,z)+smooth(distance(x,z),.86,2.1)*(.51-.042*z+.18*sin(x*.88+z)+.15*cos(1.3*z)+.07*wave(x,z)+.04*sin(5*x)*cos(4*z))
 function add(g,m,cast=true){
  let mesh=new T.Mesh(g,m);mesh.receiveShadow=true;mesh.castShadow=cast;scene.add(mesh);return mesh
-}
-function edge(x,z){
- const k=smooth(max(abs(x),abs(z)),6.12,7)
- const cut=.052*smooth(min(abs(x),abs(z)),5.96,7)+.009*sin(3*x+2*z)+.005*cos(7*x-z)
- return [x*(1-cut*k),z*(1-cut*k)]
 }
 const ground=new T.PlaneGeometry(14,14,240,240).rotateX(-PI/2),p=ground.attributes.position,colors=[]
 for(let i=0;i<p.count;i++){
@@ -40,7 +41,7 @@ for(let side=0;side<4;side++)for(let i=0;i<=240;i++){
  })
 }
 let cliff=new T.BufferGeometry()
-cliff.setAttribute('position',new T.Float32BufferAttribute(pos,3));cliff.setAttribute('color',new T.Float32BufferAttribute(rgb,3));cliff.setIndex(idx);add(cliff,mat())
+cliff.setAttribute('position',new T.Float32BufferAttribute(pos,3));cliff.setAttribute('color',new T.Float32BufferAttribute(rgb,3));cliff.setIndex(idx);const cliffMesh=add(cliff,mat())
 let base=add(new T.BoxGeometry(12.14,.12,12.14),new T.MeshStandardMaterial({color:0x342735}));base.position.y=-1.56
 let inst=new T.InstancedMesh(new T.IcosahedronGeometry(1,0),new T.MeshStandardMaterial(),16500),o=new T.Object3D(),count=0
 function dot(x,y,z,a,b,d,k){
@@ -148,5 +149,5 @@ crop(true);crop(false)
 sun.position.set(-10,7,-4);sun.color.set(0xffe2ad);sun.intensity=3.05
 const sky=scene.children.find(m=>m.isHemisphereLight);sky.color.set(0xd3e5ff);sky.groundColor.set(0xf2ad89);sky.intensity=1.48
 let rim=new T.DirectionalLight(0xffefba,1.25);rim.position.set(2,4,-8);scene.add(rim)
-return {height,groundMesh,weather:(dt,bike)=>{clock.value+=dt;rider.value.set(bike.position.x,bike.position.z);weather(clock.value,bike)}}
+return {height,groundMesh,cliffMesh,weather:(dt,bike)=>{clock.value+=dt;rider.value.set(bike.position.x,bike.position.z);weather(clock.value,bike)}}
 }
