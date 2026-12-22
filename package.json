@@ -1,0 +1,15 @@
+{
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "sculta-3d": "0.4.7"
+  },
+  "scripts": {
+    "build": "node generate.mjs && esbuild main.js --bundle --loader:.glb=binary --minify --outfile=dist/ride.js",
+    "test": "node test.mjs"
+  },
+  "name": "pelican-ride-3d",
+  "type": "module"
+}
