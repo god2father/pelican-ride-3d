@@ -4,6 +4,7 @@ import {landscape} from './landscape.js'
 import {worlds} from './worlds.js'
 import {ride,radius as pathRadius,slope} from './route.js'
 import {SEA_LEVEL,coastObstacles,coastTerrain} from './coast.js'
+import {LAKE_LEVEL,xuzhouObstacles,xuzhouTerrain} from './xuzhou.js'
 
 const el=()=>({add(){},append(){},setAttribute(){}})
 const ui={nav:el(),select:el(),small:el()}
@@ -19,39 +20,48 @@ for(let i of [0,1,2,3,4,5,6,0]){
  for(let j=0;j<62;j++)update(.05,bike,.05)
  const group=scene.children[2].children.at(-1)
  assert.ok(ui.small.textContent.startsWith(['金色麦田','春日花园','海滨公路','秋日森林','冬日雪原','星空之夜','徐州印象'][i]))
- let foundSea=false,foundWalls=false
- group.traverse(m=>{
-  if(m.isInstancedMesh)assert.ok(m.instanceMatrix.array.every(Number.isFinite))
-  if(i===2){
-   if(m.isInstancedMesh&&m.name==='coast-iron-c'){
-    // 确保铸铁细柱/路灯没有因漏传 sz 而变成 1 米宽的黑色矩形片
-    const v=new T.Vector3(),q=new T.Quaternion(),s=new T.Vector3()
-    for(let k=0;k<m.count;k++){
-     m.getMatrixAt(k,new T.Matrix4())
-     const mat=new T.Matrix4().fromArray(m.instanceMatrix.array,k*16)
-     mat.decompose(v,q,s)
-     assert.ok(s.x<0.45&&s.z<0.45,`coast-iron-c 柱体缩放异常: idx=${k} scale=(${s.x.toFixed(3)},${s.y.toFixed(3)},${s.z.toFixed(3)})`)
+  let foundSea=false,foundWalls=false,foundXzLake=false
+  group.traverse(m=>{
+   if(m.isInstancedMesh)assert.ok(m.instanceMatrix.array.every(Number.isFinite))
+   if(i===2){
+    if(m.isInstancedMesh&&m.name==='coast-iron-c'){
+     // 确保铸铁细柱/路灯没有因漏传 sz 而变成 1 米宽的黑色矩形片
+     const v=new T.Vector3(),q=new T.Quaternion(),s=new T.Vector3()
+     for(let k=0;k<m.count;k++){
+      const mat=new T.Matrix4().fromArray(m.instanceMatrix.array,k*16)
+      mat.decompose(v,q,s)
+      assert.ok(s.x<0.45&&s.z<0.45,`coast-iron-c 柱体缩放异常: idx=${k} scale=(${s.x.toFixed(3)},${s.y.toFixed(3)},${s.z.toFixed(3)})`)
+     }
     }
+    if(m.name==='coast-sea'){
+     foundSea=true
+     assert.equal(m.material.clipping,true,'coast-sea 必须启用 clipping')
+     assert.ok(m.geometry.attributes.aDepth.array.every(Number.isFinite))
+     assert.ok(m.geometry.attributes.position.array.every((v,idx)=>idx%3!==1||Math.abs(v-SEA_LEVEL)<1e-6))
+    }
+    if(m.name==='coast-sea-walls'){
+     foundWalls=true
+     assert.ok(m.material.clippingPlanes?.length===1,'coast-sea-walls 必须绑定裁剪平面')
+    }
+   }else if(i===6){
+    if(m.name==='xuzhou-lake'){
+     foundXzLake=true
+     assert.equal(m.material.clipping,true,'xuzhou-lake 必须启用 clipping')
+     assert.ok(m.geometry.attributes.aDepth.array.every(Number.isFinite))
+     assert.ok(m.geometry.attributes.position.array.every((v,idx)=>idx%3!==1||Math.abs(v-LAKE_LEVEL)<1e-6))
+    }
+   }else if(m.geometry?.type==='CircleGeometry'){
+    const lake=[m.position.x,m.position.y,m.position.z,m.scale.x,m.scale.y]
+    assert.deepEqual(lake,({1:[.07,.73,.47,1.63,.76],5:[.54,.78,.59,1.35,.93]})[i])
    }
-   if(m.name==='coast-sea'){
-    foundSea=true
-    assert.equal(m.material.clipping,true,'coast-sea 必须启用 clipping')
-    assert.ok(m.geometry.attributes.aDepth.array.every(Number.isFinite))
-    assert.ok(m.geometry.attributes.position.array.every((v,idx)=>idx%3!==1||Math.abs(v-SEA_LEVEL)<1e-6))
-   }
-   if(m.name==='coast-sea-walls'){
-    foundWalls=true
-    assert.ok(m.material.clippingPlanes?.length===1,'coast-sea-walls 必须绑定裁剪平面')
-   }
-  }else if(m.geometry?.type==='CircleGeometry'){
-   const lake=[m.position.x,m.position.y,m.position.z,m.scale.x,m.scale.y]
-   assert.deepEqual(lake,({1:[.07,.73,.47,1.63,.76],5:[.54,.78,.59,1.35,.93],6:[.16,.81,.16,2.56,2.28]})[i])
+  })
+  if(i===2){
+   assert.ok(foundSea,'海滨公路缺少独立水平海面 coast-sea')
+   assert.ok(foundWalls,'海滨公路缺少水体断面壁 coast-sea-walls')
   }
- })
- if(i===2){
-  assert.ok(foundSea,'海滨公路缺少独立水平海面 coast-sea')
-  assert.ok(foundWalls,'海滨公路缺少水体断面壁 coast-sea-walls')
- }
+  if(i===6){
+   assert.ok(foundXzLake,'徐州印象缺少独立水平云龙湖 xuzhou-lake')
+  }
  console.log('OK',ui.small.textContent)
 }
 
@@ -127,3 +137,29 @@ assert.equal(reducedTr.progress,1,'减少动态效果模式下应立即完成切
 assert.ok(ui.small.textContent.startsWith('徐州印象'),'减少动态效果模式下标题应立即更新为徐州印象')
 delete globalThis.matchMedia
 console.log('OK prefers-reduced-motion 立即切换')
+
+// 徐州印象专项校验：暂停定格 + 环湖路接地与地标零穿插
+ui.select.value=6;ui.select.onchange()
+for(let j=0;j<62;j++)update(.05,bike,.05)
+const xzGroup=scene.children[2].children.at(-1)
+const xzBoat=xzGroup.getObjectByName('xuzhou-boat')
+assert.ok(xzBoat,'徐州印象缺少画舫游船')
+const bp0=xzBoat.position.clone()
+update(0,bike,.05)
+assert.ok(xzBoat.position.distanceTo(bp0)<1e-9,'暂停后徐州画舫仍发生位移')
+update(.2,bike,.05)
+assert.ok(xzBoat.position.distanceTo(bp0)>1e-4,'恢复后徐州画舫应继续巡游')
+const xzObs=xuzhouObstacles()
+let xzSamples=0
+for(let i=0;i<360;i++){
+ const a=i*Math.PI/180,r=pathRadius(a),x=r*Math.sin(a),z=r*Math.cos(a)
+ const sy=slope(x,z)
+ assert.ok(sy>LAKE_LEVEL+.18,`徐州道路距云龙湖净空不足: a=${a.toFixed(2)} y=${sy.toFixed(3)}`)
+ assert.ok(Math.abs(xuzhouTerrain(x,z).y-sy)<.025,`徐州路面偏离 slope: a=${a.toFixed(2)}`)
+ for(const ob of xzObs){
+  const d=Math.hypot(x-ob.x,z-ob.z)
+  assert.ok(d>ob.r+.42,`徐州道路与 ${ob.kind} 发生穿插 (d=${d.toFixed(2)}, min=${(ob.r+.42).toFixed(2)})`)
+ }
+ xzSamples++
+}
+console.log(`OK 徐州印象暂停定格、湖面净空与地标零穿插 (${xzSamples} samples)`)

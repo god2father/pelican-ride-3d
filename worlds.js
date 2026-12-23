@@ -1,16 +1,16 @@
 import {seasons} from './seasons.js'
 import {sweep} from './sweep.js'
-import {xuzhou} from './xuzhou.js'
+import {xuzhou,xuzhouTerrain,buildXuzhouCliff} from './xuzhou.js'
 import {coast,coastTerrain,buildCoastCliff} from './coast.js'
 import {edge} from './landscape.js'
 import * as T from 'three'
 import {distance,radius as pathRadius} from './route.js'
 const names=['金色麦田','春日花园','海滨公路','秋日森林','冬日雪原','星空之夜','徐州印象']
-const tones=['#2b4258','#906579','#24759c','#92482a','#557793','#192366','#364982']
+const tones=['#2b4258','#906579','#24759c','#92482a','#557793','#192366','#1c2b56']
 const soil=[0,0x85af54,0xdac790,0xb56426,0xe4f6ff,0x244676,0x41605b]
-const sunPos=[[-10,7,-4],[-10,7,-4],[-8.8,8.6,6.2],[-10,7,-4],[-10,7,-4],[-10,7,-4],[-10,7,-4]]
-const hemiTop=[0xd3e5ff,0xd3e5ff,0xbfe6ff,0xd3e5ff,0xd3e5ff,0xd3e5ff,0xd3e5ff]
-const hemiGround=[0xf2ad89,0xf2ad89,0xe8c195,0xf2ad89,0xf2ad89,0xf2ad89,0xf2ad89]
+const sunPos=[[-10,7,-4],[-10,7,-4],[-8.8,8.6,6.2],[-10,7,-4],[-10,7,-4],[-10,7,-4],[-9,10,5]]
+const hemiTop=[0xd3e5ff,0xd3e5ff,0xbfe6ff,0xd3e5ff,0xd3e5ff,0xd3e5ff,0x5c7ec9]
+const hemiGround=[0xf2ad89,0xf2ad89,0xe8c195,0xf2ad89,0xf2ad89,0xf2ad89,0x3e3a4c]
 const {sin,cos,PI}=Math
 export function worlds(scene,sun,landscape,camera){
  const island=new T.Group(),summer=new T.Group()
@@ -46,11 +46,17 @@ export function worlds(scene,sun,landscape,camera){
   const rnd=()=> (seed=seed*16807%2147483647)/2147483647
   const snow=new T.Color(0xb7d2ea),colors=original.clone(),tint=new T.Color(soil[i]),c=new T.Color()
   const geometry=g.clone(),vertices=geometry.attributes.position
-  const lakes=i===1?[[.07,.47,1.63,.76]]:i===6?[[.16,.16,2.56,2.28]]:i===5?[[.54,.59,1.35,.93]]:[]
+  const lakes=i===1?[[.07,.47,1.63,.76]]:i===5?[[.54,.59,1.35,.93]]:[]
   for(let j=0;j<vertices.count;j++){
    let x=vertices.getX(j),z=vertices.getZ(j),d=distance(x,z)
    if(i===2){
     const info=coastTerrain(x,z)
+    vertices.setY(j,info.y)
+    colors.setXYZ(j,info.color.r,info.color.g,info.color.b)
+    continue
+   }
+   if(i===6){
+    const info=xuzhouTerrain(x,z)
     vertices.setY(j,info.y)
     colors.setXYZ(j,info.color.r,info.color.g,info.color.b)
     continue
@@ -64,7 +70,6 @@ export function worlds(scene,sun,landscape,camera){
     }
    }
    c.fromBufferAttribute(original,j)
-   if(i===6&&d>.92&&x<0&&z<0)vertices.setY(j,vertices.getY(j)+ridge(x,z))
    if(i===4)c.lerp(snow,.63)
    c.lerp(tint,T.MathUtils.smoothstep(d,.61,.98)).multiplyScalar(.91+.13*rnd()+.09*sin(x*2+sin(z*3)))
    colors.setXYZ(j,c.r,c.g,c.b)
@@ -72,8 +77,8 @@ export function worlds(scene,sun,landscape,camera){
   vertices.needsUpdate=true;geometry.computeVertexNormals()
   geometry.setAttribute('color',colors)
 
-  const cliffGeometry=i===2&&originalCliff?buildCoastCliff(originalCliff,edge):originalCliff
-  const animate=i===6?xuzhou(extra,(x,z)=>height(x,z)+(distance(x,z)>.92&&x<0&&z<0?ridge(x,z):0),rnd):i===2?coast(extra,height,rnd,edge):seasons(i,extra,height,rnd)
+  const cliffGeometry=i===2&&originalCliff?buildCoastCliff(originalCliff,edge):i===6&&originalCliff?buildXuzhouCliff(originalCliff,edge):originalCliff
+  const animate=i===6?xuzhou(extra,height,rnd,edge):i===2?coast(extra,height,rnd,edge):seasons(i,extra,height,rnd)
   const state={geometry,cliffGeometry,extra,animate}
   cache.set(i,state);return state
  }
@@ -88,10 +93,10 @@ export function worlds(scene,sun,landscape,camera){
    sunPos:sun.position.clone(),
    hemiCol:hemi.color.clone(),hemiGnd:hemi.groundColor.clone()
   }
-  sun.color.set([0xffe2ad,0xffebde,0xffe9c2,0xffc57b,0xe0ebff,0x92adff,0xffcda4][i])
-  sun.intensity=[3.05,3,3.25,3,2.4,1.45,2.65][i]
-  hemi.intensity=i===5?.68:i===6?.96:i===2?1.52:1.48
-  const toRim=i===5?.43:i===2?1.15:1.25
+  sun.color.set([0xffe2ad,0xffebde,0xffe9c2,0xffc57b,0xe0ebff,0x92adff,0x9ec0ff][i])
+  sun.intensity=[3.05,3,3.25,3,2.4,1.45,1.85][i]
+  hemi.intensity=i===5?.68:i===6?1.04:i===2?1.52:1.48
+  const toRim=i===5?.43:i===2?1.15:i===6?.95:1.25
   if(rim)rim.intensity=toRim
   lighting.to={
    color:sun.color.clone(),sun:sun.intensity,sky:hemi.intensity,rim:toRim,
