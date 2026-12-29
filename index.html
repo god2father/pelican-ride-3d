@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>鹈鹕骑行记</title>
+<style>
+body{margin:0;background:radial-gradient(ellipse at 50% 36%,#2b4258,#090f19 80%);color:#fff6d9;font-family:system-ui;overflow:hidden}
+canvas{width:100vw;height:100dvh;display:block}
+header,footer{position:absolute;left:5%;right:5%;display:flex;align-items:center;justify-content:space-between}
+header{top:5%}footer{bottom:5%}h1{margin:0;font-size:clamp(21px,3vw,40px);letter-spacing:.05em;font-weight:950}
+small{font:bold 11px monospace;letter-spacing:.2em}button,section{border:2px solid;background:#fff9e7;color:#17334a;border-radius:50px;box-shadow:0 4px #17334a;display:flex;align-items:center;justify-content:center;height:50px;box-sizing:border-box}
+button{width:50px;cursor:pointer;font:bold 18px system-ui}button:active{transform:translateY(3px);box-shadow:none}section{padding:0 17px;gap:12px;font:bold 15px monospace}input{accent-color:#ec4934;width:min(26vw,160px)}#play{background:#ff6246}
+
+nav,select{background:#0b192dda;border:1px solid #ffffff45;border-radius:28px;padding:5px;color:white}
+nav{display:flex;gap:1px}nav button{height:38px;width:auto;padding:0 13px;background:transparent;color:#fff;border:0;box-shadow:none;font-size:14px;white-space:nowrap}
+nav button:hover{background:#ffffff20}nav button[aria-pressed=true]{background:#ffdf89;color:#302313}
+select{display:none;padding:12px;font-weight:bold;font-size:15px;white-space:nowrap;flex-shrink:0}
+@media(max-width:1140px){nav{display:none}select{display:block}}
+@media(max-width:560px){footer{left:3%;right:3%}section{padding:0 8px;gap:4px;font-size:12px}input{width:16vw}select{font-size:13px;padding:10px 12px}}
+</style>
+<canvas></canvas><header><div><h1>鹈鹕骑行记</h1><small>麦田环游 · 拖动旋转视角</small></div><button id="bell" aria-label="按车铃" title="按车铃"><svg width="27" height="27" viewBox="0 0 26 26" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"><path d="M4 19Q7 16 7 11A6 6 0 0 1 19 11Q19 16 22 19ZM11 22Q13 25 15 22M13 3V5M2 9L4 5M24 9L22 5"/></svg></button></header>
+<footer><button id="play" aria-label="暂停">Ⅱ</button><nav aria-label="切换场景"></nav><select aria-label="切换场景"></select><section><input type="range" min="4" max="36" value="16" aria-label="骑行速度"><output>16 km/h</output></section></footer>
+<script src="ride.js"></script></html>
