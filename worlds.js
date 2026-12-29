@@ -1,16 +1,17 @@
 import {seasons} from './seasons.js'
 import {sweep} from './sweep.js'
 import {xuzhou,xuzhouTerrain,buildXuzhouCliff} from './xuzhou.js'
+import {spring,springTerrain,buildSpringCliff} from './spring.js'
 import {coast,coastTerrain,buildCoastCliff} from './coast.js'
 import {edge} from './landscape.js'
 import * as T from 'three'
 import {distance,radius as pathRadius} from './route.js'
 const names=['金色麦田','春日花园','海滨公路','秋日森林','冬日雪原','星空之夜','徐州印象']
-const tones=['#2b4258','#906579','#24759c','#92482a','#557793','#192366','#1c2b56']
+const tones=['#2b4258','#5e84a8','#24759c','#92482a','#557793','#192366','#1c2b56']
 const soil=[0,0x85af54,0xdac790,0xb56426,0xe4f6ff,0x244676,0x41605b]
-const sunPos=[[-10,7,-4],[-10,7,-4],[-8.8,8.6,6.2],[-10,7,-4],[-10,7,-4],[-10,7,-4],[-9,10,5]]
-const hemiTop=[0xd3e5ff,0xd3e5ff,0xbfe6ff,0xd3e5ff,0xd3e5ff,0xd3e5ff,0x5c7ec9]
-const hemiGround=[0xf2ad89,0xf2ad89,0xe8c195,0xf2ad89,0xf2ad89,0xf2ad89,0x3e3a4c]
+const sunPos=[[-10,7,-4],[-8.5,9.2,6],[-8.8,8.6,6.2],[-10,7,-4],[-10,7,-4],[-10,7,-4],[-9,10,5]]
+const hemiTop=[0xd3e5ff,0xdbeeff,0xbfe6ff,0xd3e5ff,0xd3e5ff,0xd3e5ff,0x5c7ec9]
+const hemiGround=[0xf2ad89,0xf4cfc2,0xe8c195,0xf2ad89,0xf2ad89,0xf2ad89,0x3e3a4c]
 const {sin,cos,PI}=Math
 export function worlds(scene,sun,landscape,camera){
  const island=new T.Group(),summer=new T.Group()
@@ -25,7 +26,9 @@ export function worlds(scene,sun,landscape,camera){
 
  const hemi=scene.children.find(x=>x.isHemisphereLight),rim=scene.children.at(-1)
  const panel=document.querySelector('nav'),select=document.querySelector('select'),label=document.querySelector('small')
- let active=-1,desired=0,elapsed=1,time=0,previous=0
+ let active=-1,desired=0,elapsed=1,previous=0,lastAnimTime=-1,lastActive=-1,lastPrev=-1
+ const qsTime=globalThis.location?.search?.match(/[?&]t=([0-9.]+)/)
+ let time=qsTime?parseFloat(qsTime[1])||0:0
  const buttons=names.map((name,i)=>{
   let b=document.createElement('button');b.textContent=name;b.onclick=()=>choose(i);panel.append(b)
   select.add(new Option(name,i));return b
@@ -46,9 +49,15 @@ export function worlds(scene,sun,landscape,camera){
   const rnd=()=> (seed=seed*16807%2147483647)/2147483647
   const snow=new T.Color(0xb7d2ea),colors=original.clone(),tint=new T.Color(soil[i]),c=new T.Color()
   const geometry=g.clone(),vertices=geometry.attributes.position
-  const lakes=i===1?[[.07,.47,1.63,.76]]:i===5?[[.54,.59,1.35,.93]]:[]
+  const lakes=i===5?[[.54,.59,1.35,.93]]:[]
   for(let j=0;j<vertices.count;j++){
    let x=vertices.getX(j),z=vertices.getZ(j),d=distance(x,z)
+   if(i===1){
+    const info=springTerrain(x,z)
+    vertices.setY(j,info.y)
+    colors.setXYZ(j,info.color.r,info.color.g,info.color.b)
+    continue
+   }
    if(i===2){
     const info=coastTerrain(x,z)
     vertices.setY(j,info.y)
@@ -65,7 +74,7 @@ export function worlds(scene,sun,landscape,camera){
     const radius=Math.hypot((x-u)/w,(z-v)/h)
     if(radius<1.2){
      const shore=T.MathUtils.smoothstep(radius,.84,1.02)
-     const base=vertices.getY(j),level=i===1?.73:i===5?.78:.81
+     const base=vertices.getY(j),level=i===5?.78:.81
      vertices.setY(j,T.MathUtils.lerp(level-.31+.39*shore,base,T.MathUtils.smoothstep(radius,1.02,1.2)))
     }
    }
@@ -77,8 +86,8 @@ export function worlds(scene,sun,landscape,camera){
   vertices.needsUpdate=true;geometry.computeVertexNormals()
   geometry.setAttribute('color',colors)
 
-  const cliffGeometry=i===2&&originalCliff?buildCoastCliff(originalCliff,edge):i===6&&originalCliff?buildXuzhouCliff(originalCliff,edge):originalCliff
-  const animate=i===6?xuzhou(extra,height,rnd,edge):i===2?coast(extra,height,rnd,edge):seasons(i,extra,height,rnd)
+  const cliffGeometry=i===1&&originalCliff?buildSpringCliff(originalCliff,edge):i===2&&originalCliff?buildCoastCliff(originalCliff,edge):i===6&&originalCliff?buildXuzhouCliff(originalCliff,edge):originalCliff
+  const animate=i===1?spring(extra,height,rnd,edge):i===6?xuzhou(extra,height,rnd,edge):i===2?coast(extra,height,rnd,edge):seasons(i,extra,height,rnd)
   const state={geometry,cliffGeometry,extra,animate}
   cache.set(i,state);return state
  }
@@ -93,10 +102,10 @@ export function worlds(scene,sun,landscape,camera){
    sunPos:sun.position.clone(),
    hemiCol:hemi.color.clone(),hemiGnd:hemi.groundColor.clone()
   }
-  sun.color.set([0xffe2ad,0xffebde,0xffe9c2,0xffc57b,0xe0ebff,0x92adff,0x9ec0ff][i])
-  sun.intensity=[3.05,3,3.25,3,2.4,1.45,1.85][i]
-  hemi.intensity=i===5?.68:i===6?1.04:i===2?1.52:1.48
-  const toRim=i===5?.43:i===2?1.15:i===6?.95:1.25
+  sun.color.set([0xffe2ad,0xfff0dd,0xffe9c2,0xffc57b,0xe0ebff,0x92adff,0x9ec0ff][i])
+  sun.intensity=[3.05,3.15,3.25,3,2.4,1.45,1.85][i]
+  hemi.intensity=i===5?.68:i===6?1.04:i===1?1.56:i===2?1.52:1.48
+  const toRim=i===5?.43:i===1?1.20:i===2?1.15:i===6?.95:1.25
   if(rim)rim.intensity=toRim
   lighting.to={
    color:sun.color.clone(),sun:sun.intensity,sky:hemi.intensity,rim:toRim,
@@ -125,9 +134,13 @@ export function worlds(scene,sun,landscape,camera){
   }
   time+=dt
   const sweepProg=fixedSweep!==null&&previous>=0&&active!==previous?fixedSweep:Math.min(1,elapsed)
+  const changed=active!==lastActive||previous!==lastPrev||time!==lastAnimTime
   if(active===0||previous===0&&sweepProg<1)weather(dt,bike)
-  if(sweepProg<1)prepare(previous).animate(time)
-  prepare(active).animate(time)
+  if(changed){
+   if(sweepProg<1)prepare(previous).animate(time)
+   prepare(active).animate(time)
+   lastAnimTime=time;lastActive=active;lastPrev=previous
+  }
   show(active)
   const progress=sweepProg
   advance(camera,cache.get(previous),cache.get(active),progress)

@@ -1,7 +1,9 @@
 import * as T from 'three'
 import {distance,radius as pathRadius,slope} from './route.js'
+import {makeBatcher} from './batcher.js'
+import {WAVE_A,WAVE_B} from './wave_meshes.js'
 
-const {sin,cos,atan2,hypot,abs,max,min,PI,sqrt,exp,floor}=Math,TAU=PI*2
+const {sin,cos,atan2,hypot,abs,max,min,PI,sqrt,exp,floor,pow}=Math,TAU=PI*2
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
 const smooth=T.MathUtils.smoothstep
 const lerp=T.MathUtils.lerp
@@ -48,12 +50,12 @@ const TREES=[
  {kind:'cypress',x:-2.78,z:-5.22,h:1.75},
  {kind:'cypress',x:1.88,z:-5.48,h:1.95},
  {kind:'cypress',x:4.45,z:-4.92,h:1.78},
- {kind:'pine',x:-5.52,z:1.12,h:1.52},
- {kind:'pine',x:-3.85,z:-5.95,h:1.68},
+ {kind:'pine',x:-5.75,z:-5.35,h:1.52},
+ {kind:'pine',x:-3.88,z:-6.32,h:1.68},
  {kind:'pine',x:4.18,z:-5.88,h:1.55},
  {kind:'pine',x:5.62,z:-4.15,h:1.48},
  {kind:'pine',x:5.25,z:-5.65,h:1.62},
- {kind:'pine',x:-2.25,z:-0.25,h:1.32}
+ {kind:'pine',x:-1.25,z:-6.28,h:1.58}
 ]
 
 function angDiff(a,b){
@@ -357,49 +359,9 @@ function buildTextures(){
  return {plasterMap,plasterBump,tileMap,tileBump,stoneMap,stoneBump,roadMap,woodMap}
 }
 
-// 简易批量 InstancedMesh 构建器（按材质分组，控制 draw call）
-function makeBatcher(root){
- const groups=new Map(),o=new T.Object3D(),up=V(0,1,0)
- function add(key,geo,mat,color,x,y,z,sx,sy,sz,rot=0,cast=true){
-  let b=groups.get(key)
-  if(!b){b={geo,mat,items:[],cast};groups.set(key,b)}
-  o.position.set(x,y,z);o.scale.set(sx,sy,sz)
-  if(typeof rot==='number')o.rotation.set(0,rot,0)
-  else o.quaternion.copy(rot)
-  o.updateMatrix()
-  b.items.push([color,o.matrix.clone()])
- }
- function rod(key,geo,mat,color,a,b,r,cast=true){
-  const u=V(...a),v=V(...b),d=v.clone().sub(u),len=d.length()
-  if(len<1e-4)return
-  const q=new T.Quaternion().setFromUnitVectors(up,d.normalize())
-  add(key,geo,mat,color,(u.x+v.x)*.5,(u.y+v.y)*.5,(u.z+v.z)*.5,r,len,r,q,cast)
- }
- function flush(){
-  const meshes=[]
-  for(const [key,b] of groups){
-   if(!b.items.length)continue
-   const m=new T.InstancedMesh(b.geo,b.mat,b.items.length)
-   m.name='coast-'+key
-   const col=new T.Color()
-   b.items.forEach(([k,mat],i)=>{
-    m.setMatrixAt(i,mat)
-    col.set(k)
-    m.setColorAt(i,col)
-   })
-   m.castShadow=b.cast
-   m.receiveShadow=true
-   root.add(m)
-   meshes.push(m)
-  }
-  return meshes
- }
- return {add,rod,flush}
-}
-
 export function coast(root,_baseHeight,rnd,edgeFn){
  const tex=buildTextures()
- const B=makeBatcher(root)
+ const B=makeBatcher(root,'coast')
  const updates=[]
 
  // 共享基础几何体
@@ -431,14 +393,25 @@ export function coast(root,_baseHeight,rnd,edgeFn){
  const rod=(k,col,a,b,r)=>B.rod(k+'-c',gCyl,k==='wood'?mWood:k==='iron'?mIron:mFabric,col,a,b,r,true)
 
  // ------------------------------------------------------------------
- // 1. 统一水平海面（独立 Mesh，支持 clipping 与深度/浪花/焦散着色）
+ // 1. 清澈地中海海面、舒缓涌动与同步水墙
  // ------------------------------------------------------------------
  const seaClock={value:0}
- const seaGrid=112
+ const seaGrid=136
  const seaGeo=new T.PlaneGeometry(14,14,seaGrid,seaGrid).rotateX(-PI/2)
  const sp=seaGeo.attributes.position
  const sDepth=new Float32Array(sp.count)
  const sFoam=new Float32Array(sp.count)
+ const sShore=new Float32Array(sp.count)
+ const sHarbor=new Float32Array(sp.count)
+ const calcShore=(x,z)=>{
+  const a=atan2(x,z),r=hypot(x,z),pr=pathRadius(a)
+  const warp=.14*sin(3*a+.6)+.08*cos(5*a-.3)
+  return max(0,r-(pr+.88)+warp)
+ }
+ const calcHarbor=(x,z)=>{
+  const a=atan2(x,z),r=hypot(x,z),pr=pathRadius(a)
+  return 1-smooth(r-(pr-.72),-.35,.65)
+ }
  for(let i=0;i<sp.count;i++){
   let x=sp.getX(i),z=sp.getZ(i)
   ;[x,z]=edgeFn(x,z)
@@ -446,14 +419,16 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   const depth=SEA_LEVEL-ty
   sp.setXYZ(i,x,SEA_LEVEL,z)
   sDepth[i]=depth
-  // 靠近礁石/灯塔岬角增强白沫聚散
+  sShore[i]=calcShore(x,z)
+  sHarbor[i]=calcHarbor(x,z)
+  // 靠近礁石/灯塔岬角的拍礁浪花权重
   let foam=0
   for(const rf of REEF_CLUSTERS){
    const d=hypot(x-rf.x,z-rf.z)
-   foam=max(foam,exp(-(((d-rf.r*.72)/.26)**2)))
+   foam=max(foam,exp(-(((d-rf.r*.68)/.24)**2)))
   }
   const lhd=hypot((x-LIGHTHOUSE_POS[0])/1.08,(z-LIGHTHOUSE_POS[1])/.96)
-  foam=max(foam,exp(-(((lhd-.98)/.22)**2)))
+  foam=max(foam,exp(-(((lhd-.96)/.22)**2)))
   sFoam[i]=foam
  }
  // 裁剪完全深埋于陆地内部的三角形，避免水陆 Z-fighting 并减少渲染量
@@ -465,7 +440,33 @@ export function coast(root,_baseHeight,rnd,edgeFn){
  seaGeo.setIndex(kept)
  seaGeo.setAttribute('aDepth',new T.BufferAttribute(sDepth,1))
  seaGeo.setAttribute('aFoam',new T.BufferAttribute(sFoam,1))
+ seaGeo.setAttribute('aShore',new T.BufferAttribute(sShore,1))
+ seaGeo.setAttribute('aHarbor',new T.BufferAttribute(sHarbor,1))
  seaGeo.computeVertexNormals()
+
+ // 共用的 GLSL 舒缓涌动波形（彻底去除连线白浪，把视觉主角让给一朵朵立体浪花）
+ const WAVE_GLSL=`
+  struct WaveRes { vec3 disp; float ridge; float phase; };
+  WaveRes evalCoastalWave(vec2 xz, float depth, float shore, float harbor, float clock){
+   float a=atan(xz.x,xz.y);
+   float wobble=0.35*sin(a*3.0+clock*0.45)+0.16*cos(a*5.0-clock*0.32);
+   float phase=shore*3.4+clock*1.95+wobble;
+   float s=0.5+0.5*sin(phase);
+   float ridge=pow(s,2.0);
+   float outerAmp=smoothstep(0.0,0.22,depth)*(1.0-harbor*0.78);
+   float h=(ridge-0.35)*0.068*outerAmp;
+   h+=sin(xz.x*2.1+xz.y*1.7-clock*1.4)*0.014*outerAmp;
+   h+=sin(xz.x*2.4+xz.y*1.9-clock*1.5)*0.010*harbor*smoothstep(0.0,0.18,depth);
+   float edgeH=1.0-smoothstep(5.6,6.55,max(abs(xz.x),abs(xz.y)));
+   vec2 toShore=-normalize(xz+vec2(0.0001));
+   float lean=(ridge-0.35)*0.032*outerAmp*edgeH;
+   WaveRes res;
+   res.disp=vec3(toShore.x*lean,h,toShore.y*lean);
+   res.ridge=ridge;
+   res.phase=phase;
+   return res;
+  }
+ `
 
  const seaMat=new T.ShaderMaterial({
   clipping:true,
@@ -475,26 +476,30 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   uniforms:{
    clock:seaClock,
    sunDir:{value:V(-8.8,8.6,6.2).normalize()},
-   shallow:{value:new T.Color(0x52e2d4)},
-   mid:{value:new T.Color(0x0c88ad)},
-   deep:{value:new T.Color(0x063663)}
+   shallow:{value:new T.Color(0x5bf0e0)},
+   mid:{value:new T.Color(0x18a6ce)},
+   deep:{value:new T.Color(0x0b589c)}
   },
   vertexShader:`#include <clipping_planes_pars_vertex>
   attribute float aDepth;
   attribute float aFoam;
+  attribute float aShore;
+  attribute float aHarbor;
   uniform float clock;
   varying float vDepth;
   varying float vFoam;
+  varying float vShore;
+  varying float vHarbor;
+  varying float vRidge;
+  varying float vPhase;
   varying vec3 vWorld;
-  varying float vWave;
+  ${WAVE_GLSL}
   void main(){
-   vDepth=aDepth;vFoam=aFoam;
-   vec3 p=position;
-   float amp=smoothstep(0.0,0.32,aDepth);
-   float w=sin(p.x*2.1+clock*1.45+sin(p.z*1.3+clock*.7)*.9)*0.013
-          +cos(p.z*2.6-clock*1.2+p.x*1.1)*0.010;
-   p.y+=w*amp;
-   vWave=w;
+   vDepth=aDepth;vFoam=aFoam;vShore=aShore;vHarbor=aHarbor;
+   WaveRes w=evalCoastalWave(position.xz,aDepth,aShore,aHarbor,clock);
+   vec3 p=position+w.disp;
+   vRidge=w.ridge;
+   vPhase=w.phase;
    vec4 wp=modelMatrix*vec4(p,1.);
    vWorld=wp.xyz;
    vec4 mvPosition=viewMatrix*wp;
@@ -506,42 +511,46 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   uniform vec3 sunDir,shallow,mid,deep;
   varying float vDepth;
   varying float vFoam;
+  varying float vShore;
+  varying float vHarbor;
+  varying float vRidge;
+  varying float vPhase;
   varying vec3 vWorld;
-  varying float vWave;
   void main(){
    #include <clipping_planes_fragment>
    float d=max(0.,vDepth);
    vec2 p=vWorld.xz;
-   float r1=sin(p.x*6.2+p.y*3.7+clock*1.65);
-   float r2=cos(p.x*4.4-p.y*7.1-clock*1.35);
-   float r3=sin(p.x*11.5+p.y*9.3+clock*2.25);
-   float ripple=(r1+r2*.7+r3*.35)*.5;
-   // 浅滩焦散微光
-   float caustics=pow(max(0.,sin(p.x*8.5+r2*.7+clock*.8)*sin(p.y*8.2-r1*.7-clock*.6)),3.0);
-   // 颜色随水深从透明浅绿渐变至靛蓝
-   vec3 col=mix(shallow,mid,smoothstep(0.06,0.34,d));
-   col=mix(col,deep,smoothstep(0.28,0.68,d));
-   col+=vec3(.18,.32,.28)*caustics*(1.-smoothstep(0.05,0.42,d));
-   // 菲涅尔天光反射与暖色太阳闪烁高光
-   vec3 N=normalize(vec3(r1*.06+r3*.03,1.0,r2*.06-r3*.025));
+   float outer=1.0-vHarbor;
+
+   // 清澈明快地中海/宫崎骏水色（浅滩薄荷绿 -> 蔚蓝 -> 钴蓝，完全去掉连线白带与蕾丝网）
+   vec3 col=mix(shallow,mid,smoothstep(0.05,0.34,d));
+   col=mix(col,deep,smoothstep(0.26,0.72,d));
+   // 轻微起伏的明暗透光层次，清澈不浑浊
+   float ridgeLight=smoothstep(0.28,0.88,vRidge)*outer;
+   col=mix(col*0.92,col+vec3(0.07,0.22,0.22),ridgeLight*0.65+0.12*vHarbor);
+
+   // 清澈水波纹与浅滩焦散微光
+   float r1=sin(p.x*6.0+p.y*3.9+clock*1.5);
+   float r2=cos(p.x*4.7-p.y*6.8-clock*1.2);
+   float caustics=pow(max(0.,sin(p.x*7.6+r2*.6+clock*.6)*sin(p.y*7.4-r1*.6-clock*.5)),3.0);
+   col+=vec3(.16,.28,.26)*caustics*(1.-smoothstep(0.04,0.40,d));
+
+   // 柔和阳光闪烁高光
    vec3 V=normalize(cameraPosition-vWorld);
-   float fres=pow(1.-max(dot(N,V),0.),3.2);
-   col=mix(col,vec3(.56,.79,.93),fres*.36);
+   vec3 N=normalize(vec3(r1*0.045,1.0,r2*0.045));
    vec3 H=normalize(sunDir+V);
-   float spec=pow(max(dot(N,H),0.),96.0);
-   col+=vec3(1.,.95,.82)*spec*.92;
-   // 浪花沿岸线和礁石动态聚散（柔和细腻，不形成生硬白圈）
-   float shoreBand=exp(-pow((d-0.028)/.026,2.0));
-   float surge=.52+.48*sin(d*46.-clock*2.4+ripple*2.1);
-   float foamMask=clamp((shoreBand*(.48+.42*surge))+vFoam*.26*(.45+.55*sin(clock*2.0+p.x*4.5+p.y*3.5)),0.,1.);
-   float foamNoise=smoothstep(.05,.62,sin(p.x*18.+clock*.9)*cos(p.y*16.-clock*.7)+.35);
-   float foam=foamMask*(.32+.68*foamNoise);
-   col=mix(col,vec3(.96,.99,1.),foam*.72);
-   // 透明度：近岸透出海底浅沙，深海逐渐不透明
-   float alpha=mix(.54,.92,smoothstep(0.02,.44,d));
-   alpha=max(alpha,foam*.84);
-   alpha*=smoothstep(-0.01,.025,vDepth);
-   if(alpha<.02)discard;
+   float spec=pow(max(dot(N,H),0.),72.0);
+   col+=vec3(1.,.98,.90)*spec*0.68;
+
+   // 仅在紧贴岸线/礁石极窄处保留极其柔和淡雅的浅绿水晕（弱化礁石同心圆晕避免双层碟环）
+   float shoreGlow=exp(-pow((d-0.02)/0.032,2.0));
+   float reefBreak=0.55+0.45*sin(p.x*5.2+p.y*4.1+clock*0.9);
+   col=mix(col,vec3(.78,.98,.96),shoreGlow*0.24+vFoam*0.06*reefBreak);
+
+   // 透明度：近岸透出海底浅沙，中央港湾清澈静谧
+   float alpha=mix(0.58,0.92,smoothstep(0.02,0.42,d));
+   alpha*=smoothstep(-0.01,0.025,vDepth);
+   if(alpha<0.02)discard;
    gl_FragColor=vec4(col,alpha);
   }`
  })
@@ -550,11 +559,11 @@ export function coast(root,_baseHeight,rnd,edgeFn){
  seaMesh.renderOrder=2
  root.add(seaMesh)
 
- // 四周半透明水体断面侧壁（形成精致微缩水块）
- const wPos=[],wCol=[],wIdx=[]
- const cTop=new T.Color(0x3ec8c4),cBot=new T.Color(0x0b4269),tc=new T.Color()
+ // 四周半透明水体断面侧壁（顶缘与海面起伏严格同步）
+ const wPos=[],wCol=[],wTop=[],wDep=[],wShore=[],wHarbor=[],wIdx=[]
+ const cTop=new T.Color(0x4be3da),cBot=new T.Color(0x0b528c),tc=new T.Color()
  for(let side=0;side<4;side++){
-  const segs=160,baseVert=wPos.length/3
+  const segs=180,baseVert=wPos.length/3
   for(let i=0;i<=segs;i++){
    const u=i/segs*14-7
    let x=[u,7,-u,-7][side],z=[-7,u,7,-u][side]
@@ -562,9 +571,14 @@ export function coast(root,_baseHeight,rnd,edgeFn){
    const ty=coastTerrain(x,z).y
    const bot=min(SEA_LEVEL,ty-.01)
    const top=max(SEA_LEVEL,bot)
-   wPos.push(x,top,z,x,bot,z)
    const dp=clamp(SEA_LEVEL-ty,0,1)
-   tc.copy(cTop).lerp(cBot,.18)
+   const sh=calcShore(x,z),hb=calcHarbor(x,z)
+   wPos.push(x,top,z,x,bot,z)
+   wTop.push(top>bot?1:0,0)
+   wDep.push(dp,dp)
+   wShore.push(sh,sh)
+   wHarbor.push(hb,hb)
+   tc.copy(cTop).lerp(cBot,.10)
    wCol.push(tc.r,tc.g,tc.b)
    tc.copy(cTop).lerp(cBot,smooth(dp,0,.6))
    wCol.push(tc.r,tc.g,tc.b)
@@ -577,8 +591,52 @@ export function coast(root,_baseHeight,rnd,edgeFn){
  const wallGeo=new T.BufferGeometry()
  wallGeo.setAttribute('position',new T.Float32BufferAttribute(wPos,3))
  wallGeo.setAttribute('color',new T.Float32BufferAttribute(wCol,3))
+ wallGeo.setAttribute('aTop',new T.Float32BufferAttribute(wTop,1))
+ wallGeo.setAttribute('aDepth',new T.Float32BufferAttribute(wDep,1))
+ wallGeo.setAttribute('aShore',new T.Float32BufferAttribute(wShore,1))
+ wallGeo.setAttribute('aHarbor',new T.Float32BufferAttribute(wHarbor,1))
  wallGeo.setIndex(wIdx)
- const wallMat=new T.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:.68,side:T.DoubleSide,depthWrite:false})
+ const wallMat=new T.ShaderMaterial({
+  clipping:true,
+  transparent:true,
+  depthWrite:false,
+  side:T.DoubleSide,
+  uniforms:{clock:seaClock},
+  vertexShader:`#include <clipping_planes_pars_vertex>
+  attribute vec3 color;
+  attribute float aTop;
+  attribute float aDepth;
+  attribute float aShore;
+  attribute float aHarbor;
+  uniform float clock;
+  varying vec3 vColor;
+  varying float vTop;
+  varying float vDepth;
+  ${WAVE_GLSL}
+  void main(){
+   vColor=color;vTop=aTop;vDepth=aDepth;
+   vec3 p=position;
+   if(aTop>0.5){
+    WaveRes w=evalCoastalWave(position.xz,aDepth,aShore,aHarbor,clock);
+    p.y+=w.disp.y;
+   }
+   vec4 mvPosition=modelViewMatrix*vec4(p,1.);
+   #include <clipping_planes_vertex>
+   gl_Position=projectionMatrix*mvPosition;
+  }`,
+  fragmentShader:`#include <clipping_planes_pars_fragment>
+  varying vec3 vColor;
+  varying float vTop;
+  varying float vDepth;
+  void main(){
+   #include <clipping_planes_fragment>
+   if(vDepth<0.01)discard;
+   float rim=smoothstep(0.90,1.0,vTop);
+   vec3 col=mix(vColor,vec3(.72,.94,.95),rim*0.24);
+   float alpha=mix(0.72,0.84,rim);
+   gl_FragColor=vec4(col,alpha);
+  }`
+ })
  const seaWalls=new T.Mesh(wallGeo,wallMat)
  seaWalls.name='coast-sea-walls'
  seaWalls.renderOrder=3
@@ -613,7 +671,7 @@ export function coast(root,_baseHeight,rnd,edgeFn){
  roadMesh.receiveShadow=true
  root.add(roadMesh)
 
- // 石拱短桥（跨越海峡水道口，真实切线对齐 + 通透圆拱直通外海）
+ // 石拱短桥（跨越海峡水道口，真实切线对齐 + 低石缘镂空铁艺栏杆，直视桥下海峡蓝水）
  const bridgeStart=CHANNEL_ANGLE-CHANNEL_HALF-.06
  const bridgeEnd=CHANNEL_ANGLE+CHANNEL_HALF+.06
  const curvePt=a=>{const r=pathRadius(a);return [r*sin(a),r*cos(a)]}
@@ -622,36 +680,53 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   return atan2(x1-x0,z1-z0)
  }
  const bridgeSteps=24
- let prevParL=null,prevParR=null
+ let prevRailL=null,prevRailR=null
  for(let i=0;i<=bridgeSteps;i++){
   const f=i/bridgeSteps,a=lerp(bridgeStart,bridgeEnd,f),pr=pathRadius(a)
   const [x,z]=curvePt(a),y=slope(x,z),yaw=curveYaw(a)+PI/2
   const segLen=pr*(bridgeEnd-bridgeStart)/bridgeSteps*1.28
-  // 桥面厚石板（下沉 0.025 避免与 coast-road Z-fighting）
-  box('stone',0xd2c7b1,x,y-.068,z,segLen,.085,1.62,yaw)
-  // 两侧平滑连续石栏板（沿真实切线对齐，杜绝阶梯锯齿）
+  // 桥面收薄石板（下沉 0.025 避免与 coast-road Z-fighting，留出更充足桥下净空）
+  box('stone',0xd2c7b1,x,y-.060,z,segLen,.068,1.62,yaw)
+  // 两侧低矮 0.10m 石路缘 + 镂空复古铸铁护栏（绝不遮挡海峡水面视线）
   for(const side of [-1,1]){
    const rx=(pr+side*.84)*sin(a),rz=(pr+side*.84)*cos(a)
-   box('stone',0xcbc0aa,rx,y+.16,rz,segLen+.03,.32,.11,yaw)
-   box('plaster',0xeee5d3,rx,y+.33,rz,segLen+.04,.055,.15,yaw)
+   box('stone',0xd5cab4,rx,y+.045,rz,segLen+.03,.10,.11,yaw)
+   const topPt=[rx,y+.34,rz],midPt=[rx,y+.21,rz]
+   if(i%2===0){
+    rod('iron',0x283642,[rx,y+.09,rz],topPt,.013)
+   }
+   if(side===-1){
+    if(prevRailL){
+     rod('iron',0x283642,prevRailL[0],topPt,.015)
+     rod('iron',0x354654,prevRailL[1],midPt,.010)
+    }
+    prevRailL=[topPt,midPt]
+   }else{
+    if(prevRailR){
+     rod('iron',0x283642,prevRailR[0],topPt,.015)
+     rod('iron',0x354654,prevRailR[1],midPt,.010)
+    }
+    prevRailR=[topPt,midPt]
+   }
   }
-  // 通透圆拱券（仅保留纤细石砌拱圈，中央大片区域透出海峡蓝水）
+  // 通透圆拱券（抬高拱圈顶点进一步增加海峡蓝水通航视野）
   if(f>.08&&f<.92){
    const arch=sin(f*PI)
-   const archY=lerp(-0.24,y-.13,arch*.92+.06)
+   const archY=lerp(-0.18,y-.09,arch*.92+.06)
    for(const side of [-1,1]){
     const ax=(pr+side*.72)*sin(a),az=(pr+side*.72)*cos(a)
-    box('stone',i===12?0xebe1ce:0xaca08a,ax,archY,az,segLen+.02,.085,.20,yaw)
+    box('stone',i===12?0xebe1ce:0xaca08a,ax,archY,az,segLen+.02,.075,.20,yaw)
    }
   }
  }
- // 桥墩深扎海底 + 桥头港灯
+ // 桥墩深扎海底 + 桥头收头石柱与港灯（自然衔接铁艺栏杆与木绳护堤）
  for(const a of [bridgeStart+.01,bridgeEnd-.01]){
   const pr=pathRadius(a),yaw=curveYaw(a)+PI/2
   for(const side of [-1,1]){
    const px=(pr+side*.70)*sin(a),pz=(pr+side*.70)*cos(a),py=slope(px,pz)
    const h=py+1.02
    box('stone',0x9a9181,px,py-h*.5,pz,.44,h,.42,yaw)
+   box('stone',0xdcd2be,(pr+side*.84)*sin(a),py+.20,(pr+side*.84)*cos(a),.18,.38,.18,yaw)
    if(side===1){
     cyl('iron',0x28353f,px,py+.60,pz,.028,.64)
     box('glow',0xffe3a1,px,py+.96,pz,.085,.12,.085,yaw)
@@ -680,8 +755,20 @@ export function coast(root,_baseHeight,rnd,edgeFn){
    const wh=max(.58,outerTerrain.y-oy+.42)
    box('stone',i%2?0xb2a28b:0xa89881,ox,oy+wh*.5-.16,oz,segLen+.06,wh,.32,yaw)
    box('plaster',0xe2d6c0,ox,oy+wh-.13,oz,segLen+.06,.06,.38,yaw)
-   // 每隔 8 段增加一座微微凸出的石砌扶壁
-   if(i%8===0)box('stone',0x998c78,ox-.14*sin(aMid),oy+wh*.46-.14,oz-.14*cos(aMid),.22,wh*.94,.20,yaw)
+    // 每隔 4 段增加一座石砌扶壁；三角梅错落跳过部分段以打破机械等距感
+    if(i%4===0){
+     box('stone',0x998c78,ox-.14*sin(aMid),oy+wh*.46-.14,oz-.14*cos(aMid),.22,wh*.94,.20,yaw)
+     if(i%12!==4){
+      const vx=ox-.19*sin(aMid),vz=oz-.19*cos(aMid),vy=oy+wh-.16
+      const vs=0.82+0.36*abs(sin(i*1.7))
+      leaf(i%8===0?0x48763c:0x588642,vx,vy,vz,.16*vs,.09*vs,.12*vs,yaw)
+      leaf(i%8===0?0xd84c7c:0xe26890,vx-.04*sin(aMid),vy-.10,vz-.04*cos(aMid),.13*vs,.08*vs,.10*vs,yaw+.4)
+      if(wh>.85&&i%3!==1){
+       leaf(0x467438,vx-.03*sin(aMid),vy-.26,vz-.03*cos(aMid),.11*vs,.13*vs,.09*vs,yaw-.3)
+       leaf(0xd24676,vx-.06*sin(aMid),vy-.36,vz-.06*cos(aMid),.09*vs,.07*vs,.08*vs,yaw+.2)
+      }
+     }
+    }
   }else{
    const seaBaseH=max(.34,oy-min(outerTerrain.y,SEA_LEVEL-.22)+.06)
    box('stone',i%2?0x9d9485:0xa79e8f,ox,oy-seaBaseH*.5+.01,oz,segLen+.04,seaBaseH,.28,yaw)
@@ -778,9 +865,9 @@ export function coast(root,_baseHeight,rnd,edgeFn){
  // 铜绿穹顶与避雷针
  B.add('copper',gCone,mCopper,0x498476,lx,galY+.76,lz,.38,.40,.38,0,true)
  rod('iron',0x1f2d38,[lx,galY+.94,lz],[lx,galY+1.26,lz],.016)
- B.add('iron',gSphere,mIron,0xdca952,lx,galY+1.27,lz,.04,.04,.04,0,false)
+ B.add('iron-orb',gSphere,mIron,0xdca952,lx,galY+1.27,lz,.04,.04,.04,0,false)
 
- // 弯曲毛石防波堤 + 木栈码头 + 系缆柱与木箱
+ // 弯曲毛石防波堤（西侧）+ 稳固连接灯塔岩岬东麓的木栈码头
  for(let j=0;j<14;j++){
   const f=j/13
   const bx=lerp(-1.95,-3.22,f),bz=lerp(-.48,-.12+.22*sin(f*PI),f)
@@ -789,19 +876,33 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   box('plaster',0xe2d8c5,bx,SEA_LEVEL+.40,bz,.36,.055,.46,-.2)
   if(j%4===1)cyl('iron',0x293742,bx,SEA_LEVEL+.48,bz+.12,.04,.11)
  }
- // 码头木栈桥（从防波堤伸向中央港湾）
- for(let j=0;j<11;j++){
-  const px=-.12+j*.14,pz=-.98+j*.055
-  box('wood',j%2?0x946a49:0xa87c55,px,SEA_LEVEL+.18,pz,.12,.045,.52,.35)
-  if(j%4===0){
+ // 码头木栈桥（起点实接灯塔岩岬东侧石基 (-0.46,-0.78)，伸入港湾至 (+0.52,-0.58)）
+ const pierA=[-0.46,-0.78],pierB=[0.52,-0.58]
+ const pierYaw=atan2(pierB[0]-pierA[0],pierB[1]-pierA[1])
+ const pierDirX=sin(pierYaw),pierDirZ=cos(pierYaw)
+ const pierNrmX=-pierDirZ,pierNrmZ=pierDirX
+ const pierY=SEA_LEVEL+.20
+ for(const side of [-1,1]){
+  rod('wood',0x66462e,
+   [pierA[0]+pierNrmX*side*.18,pierY-.045,pierA[1]+pierNrmZ*side*.18],
+   [pierB[0]+pierNrmX*side*.18,pierY-.045,pierB[1]+pierNrmZ*side*.18],.032)
+ }
+ for(let j=0;j<10;j++){
+  const f=j/9
+  const px=lerp(pierA[0],pierB[0],f),pz=lerp(pierA[1],pierB[1],f)
+  box('wood',j%2?0x946a49:0xa87c55,px,pierY,pz,.115,.045,.48,pierYaw+PI/2)
+  if(j===2||j===5||j===9){
    for(const s of [-1,1]){
-    cyl('wood',0x5f422e,px+s*.05,SEA_LEVEL-.14,pz+s*.21,.034,.74)
+    const mx=px+pierNrmX*s*.21,mz=pz+pierNrmZ*s*.21
+    cyl('wood',0x5a3e2b,mx,SEA_LEVEL-.10,mz,.036,.88)
    }
   }
  }
- // 码头木箱与系缆绳盘
- box('wood',0x8d613e,.55,SEA_LEVEL+.27,-.72,.17,.14,.15,.4)
- box('wood',0xa97c4c,.72,SEA_LEVEL+.26,-.64,.14,.12,.14,-.25)
+ // 末端加宽系泊平台 + 系缆桩 + 稳坐板面的木箱
+ box('wood',0x9a6f4c,pierB[0]+pierDirX*.12,pierY,pierB[1]+pierDirZ*.12,.30,.048,.66,pierYaw+PI/2)
+ cyl('iron',0x283642,pierB[0]+pierDirX*.22+pierNrmX*.22,pierY+.08,pierB[1]+pierDirZ*.22+pierNrmZ*.22,.032,.11)
+ box('wood',0x8d613e,pierB[0]+pierDirX*.06-pierNrmX*.14,pierY+.09,pierB[1]+pierDirZ*.06-pierNrmZ*.14,.16,.13,.15,.4)
+ box('wood',0xa97c4c,pierB[0]+pierDirX*.18-pierNrmX*.04,pierY+.08,pierB[1]+pierDirZ*.18-pierNrmZ*.04,.13,.11,.13,-.25)
 
  // 前景浅滩低矮出露礁石群（贴合真实海底地形）
  for(const rf of REEF_CLUSTERS){
@@ -911,6 +1012,10 @@ export function coast(root,_baseHeight,rnd,edgeFn){
    addWindow(...local(-.2*s,.98*s,-D*.5),rot+PI,.18*s,.24*s,h.shutter,.3)
    addWindow(...local(.2*s,1.48*s,-D*.5),rot+PI,.18*s,.24*s,h.shutter,.15)
    box('wood',0x5c3c27,...local(0,.32*s,-D*.5-.02),.22*s,.42*s,.04*s,rot+PI)
+   // 左右山墙侧面小百叶窗与铜质落水管
+   addWindow(...local(W*.5,1.16*s,0),rot+PI/2,.15*s,.22*s,h.shutter,.2)
+   addWindow(...local(-W*.5,1.42*s,0),rot-PI/2,.15*s,.22*s,h.shutter,.3)
+   rod('iron',0x4f786c,local(W*.5+.025,.08*s,D*.46),local(W*.5+.025,H+.08*s,D*.46),.016*s)
    addGableRoof(...local(0,H+.08*s,0),rot,W,D,h.roof,.34)
    doorCoords.push([h.x,ty+H*.78,h.z])
   }else if(h.type==='B'){
@@ -932,9 +1037,11 @@ export function coast(root,_baseHeight,rnd,edgeFn){
    addWindow(...local(-.32*s,.52*s,D*.5),rot,.21*s,.26*s,h.shutter,.3)
    addWindow(...local(.26*s,.52*s,D*.5),rot,.21*s,.26*s,h.shutter,.45)
    addWindow(...local(-.18*s,H1+.46*s,.36*s),rot,.2*s,.26*s,h.shutter,.2)
-   // 背面细节
+   // 背面细节与山墙侧窗
    addWindow(...local(-.24*s,H1+.45*s,-.42*s),rot+PI,.19*s,.24*s,h.shutter,.25)
    addWindow(...local(.22*s,.48*s,-D*.5),rot+PI,.2*s,.25*s,h.shutter,.3)
+   addWindow(...local(-W*.5,.54*s,0),rot-PI/2,.16*s,.21*s,h.shutter,.2)
+   addWindow(...local(W*.5,.52*s,0),rot+PI/2,.16*s,.21*s,h.shutter,.35)
    addGableRoof(...local(-.18*s,H1+H2+.08*s,-.06*s),rot,W*.68,D*.84,h.roof,.35)
    doorCoords.push([h.x,ty+H1+H2*.45,h.z])
   }else if(h.type==='C'){
@@ -955,9 +1062,12 @@ export function coast(root,_baseHeight,rnd,edgeFn){
    addWindow(...local(-.25*s,1.0*s,D*.5),rot,.19*s,.27*s,h.shutter,.35)
    addWindow(...local(.25*s,1.0*s,D*.5),rot,.19*s,.27*s,h.shutter,.2)
    addBalcony(...local(0,.81*s,D*.5),rot,.52*s,.18*s)
-   // 背面细节
+   // 背面细节、山墙侧窗与落水管
    addWindow(...local(-.2*s,.94*s,-D*.5),rot+PI,.19*s,.24*s,h.shutter,.25)
    addWindow(...local(.2*s,.46*s,-D*.5),rot+PI,.19*s,.24*s,h.shutter,.4)
+   addWindow(...local(W*.5,.92*s,0),rot+PI/2,.15*s,.22*s,h.shutter,.25)
+   addWindow(...local(-W*.5,.92*s,0),rot-PI/2,.15*s,.22*s,h.shutter,.2)
+   rod('iron',0x4f786c,local(-W*.5-.025,.08*s,D*.45),local(-W*.5-.025,H+.08*s,D*.45),.016*s)
    addGableRoof(...local(0,H+.08*s,0),rot,W,D,h.roof,.34)
    doorCoords.push([h.x,ty+H*.74,h.z])
   }else{
@@ -983,7 +1093,7 @@ export function coast(root,_baseHeight,rnd,edgeFn){
     box('iron',0x25323d,bpos[0]+sin(wa)*.225*s,bpos[1]+.92*s,bpos[2]+cos(wa)*.225*s,.14*s,.24*s,.04*s,wa)
    }
    box('stone',0xe4dac6,bpos[0],bpos[1]+1.13*s,bpos[2],.52*s,.06*s,.52*s,rot)
-   B.add('copper',gCone8,mCopper,0x498476,bpos[0],bpos[1]+1.46*s,bpos[2],.30*s,.62*s,.30*s,rot+PI/8)
+   B.add('copper-spire',gCone8,mCopper,0x498476,bpos[0],bpos[1]+1.46*s,bpos[2],.30*s,.62*s,.30*s,rot+PI/8)
    rod('iron',0xdca952,[bpos[0],bpos[1]+1.75*s,bpos[2]],[bpos[0],bpos[1]+1.98*s,bpos[2]],.016*s)
   }
  }
@@ -997,8 +1107,9 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   }
  }
 
- // 楼间晾衣绳（带彩色衣物微风摆动动画）
+ // 楼间晾衣绳（共享衣物几何体，带彩色衣物微风摆动动画）
  const laundryGroups=[]
+ const gCloth=new T.BoxGeometry(.13,.16,.018)
  for(const [i0,i1] of [[0,1],[3,4],[4,5]]){
   const a=doorCoords[i0],b=doorCoords[i1]
   if(!a||!b)continue
@@ -1007,7 +1118,7 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   const cols=[0xf6f0e6,0xe05242,0x4892b4,0xf2c95e,0x5e9c74]
   for(let k=1;k<=4;k++){
    const f=k/5
-   const m=new T.Mesh(new T.BoxGeometry(.13,.16,.018),new T.MeshStandardMaterial({color:cols[(i0+k)%cols.length],roughness:.9}))
+   const m=new T.Mesh(gCloth,new T.MeshStandardMaterial({color:cols[(i0+k)%cols.length],roughness:.9}))
    m.position.set(lerp(a[0],b[0],f),lerp(a[1],b[1],f)-.09,lerp(a[2],b[2],f))
    m.rotation.y=atan2(b[0]-a[0],b[2]-a[2])
    m.castShadow=true
@@ -1088,9 +1199,9 @@ export function coast(root,_baseHeight,rnd,edgeFn){
  addSail([.06,.24,0,.48,.22,.05,.06,1.08,0],0xe36b3c)
  root.add(sailboat)
 
- // B. 2 艘系泊意式小渔船（Gozzo，侧向朝向主视角轮廓更清晰）
+ // B. 2 艘系泊意式小渔船（Gozzo，蓝船紧靠木栈码头南侧，红船泊于港湾西侧）
  const boats=[]
- for(const [bx,bz,rot,col,phase] of [[.12,-.38,.85,0x2b6e91,0],[-.82,.72,.28,0xc94a36,2.1]]){
+ for(const [bx,bz,rot,col,phase] of [[.32,-.22,.22,0x2b6e91,0],[-.82,.72,.28,0xc94a36,2.1]]){
   const g=new T.Group()
   const h=new T.Mesh(new T.SphereGeometry(1,16,10),new T.MeshStandardMaterial({color:col,roughness:.68}))
   h.scale.set(.34,.10,.15);h.castShadow=true;g.add(h)
@@ -1120,6 +1231,219 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   gulls.push({gull,wl,wr,rad:1.9+j*.58,height:3.6+rnd()*1.6,speed:.32+(j%3)*.11,phase:j*1.12})
  }
 
+ // D. Sculta (Rust/WASM) 一体雕塑「一朵朵」立体浪花 + 水面羽化沫晕 + 晶亮飞溅水珠（纯时间函数 t）
+ function buildWaveGeo(data){
+  const g=new T.BufferGeometry()
+  g.setAttribute('position',new T.Float32BufferAttribute(data.pos,3))
+  if(data.nrm&&data.nrm.length===data.pos.length)g.setAttribute('normal',new T.Float32BufferAttribute(data.nrm,3))
+  g.setIndex(data.idx)
+  if(!g.attributes.normal)g.computeVertexNormals()
+  g.computeBoundingBox()
+  return {geo:g,maxY:data.maxY||g.boundingBox.max.y||.25}
+ }
+ const waveAData=buildWaveGeo(WAVE_A)
+ const waveBData=buildWaveGeo(WAVE_B)
+
+ const makeFoamMat=maxY=>new T.ShaderMaterial({
+  clipping:true,
+  transparent:true,
+  depthWrite:false,
+  side:T.DoubleSide,
+  uniforms:{
+   uClock:seaClock,
+   uMaxY:{value:maxY},
+   uSunDir:{value:V(-8.8,8.6,6.2).normalize()}
+  },
+  vertexShader:`#include <clipping_planes_pars_vertex>
+  attribute float aFade;
+  uniform float uMaxY;
+  varying float vH;
+  varying float vFade;
+  varying vec3 vLocal;
+  varying vec3 vN;
+  varying vec3 vWorld;
+  void main(){
+   vLocal=position;
+   vH=clamp(position.y/max(uMaxY,0.01),0.0,1.0);
+   vFade=aFade;
+   vec4 lp=vec4(position,1.0);
+   vec3 ln=normal;
+   #ifdef USE_INSTANCING
+    lp=instanceMatrix*lp;
+    ln=mat3(instanceMatrix)*ln;
+   #endif
+   vec4 wp=modelMatrix*lp;
+   vWorld=wp.xyz;
+   vN=normalize(mat3(modelMatrix)*ln);
+   vec4 mvPosition=viewMatrix*wp;
+   #include <clipping_planes_vertex>
+   gl_Position=projectionMatrix*mvPosition;
+  }`,
+  fragmentShader:`#include <clipping_planes_pars_fragment>
+  uniform float uClock;
+  uniform vec3 uSunDir;
+  varying float vH;
+  varying float vFade;
+  varying vec3 vLocal;
+  varying vec3 vN;
+  varying vec3 vWorld;
+  void main(){
+   #include <clipping_planes_fragment>
+   vec3 n=normalize(gl_FrontFacing?vN:-vN);
+   float ndl=dot(n,uSunDir);
+   // 翼端柔和渐隐（彻底消除月牙饺子尖角硬切边）
+   float wing=1.0-smoothstep(0.20,0.46,abs(vLocal.x));
+   // 局部 + 世界双频柔和泡沫蕾丝噪声，营造碎裂蓬松水沫而非实心硬糖片
+   float n1=0.5+0.5*sin(vLocal.x*16.0+vWorld.z*7.5+uClock*1.5)*cos(vLocal.z*19.0-vWorld.x*6.2-uClock*1.1);
+   float n2=0.5+0.5*sin(vLocal.x*29.0-vLocal.z*24.0+vH*9.0+uClock*1.9);
+   float lace=mix(n1,n2,0.42);
+   // 下部水体透出细腻泡沫破洞，浪唇保留连续轻盈浪白
+   float erode=smoothstep(0.16,0.68,lace+vH*0.58);
+   // 柔和阳光包裹光照 + 薄荷绿海玻璃向洁白浪唇自然过渡
+   float wrap=clamp(ndl*0.36+0.74,0.64,1.0);
+   vec3 mintBase=vec3(0.28,0.88,0.88);
+   vec3 aquaMid=vec3(0.72,0.96,0.98);
+   vec3 crestWhite=vec3(1.0,1.0,1.0);
+   vec3 col=mix(mintBase,aquaMid,smoothstep(0.05,0.62,vH+lace*0.18));
+   col=mix(col,crestWhite,smoothstep(0.58,0.94,vH+lace*0.12));
+   col*=mix(0.88,1.06,wrap);
+   // 视角菲涅尔软化，边缘自然溶入海水
+   vec3 viewDir=normalize(cameraPosition-vWorld);
+   float ndv=abs(dot(n,viewDir));
+   float edgeSoft=smoothstep(0.06,0.45,ndv)*0.32+0.68;
+   float a=smoothstep(0.02,0.34,vH)*erode*wing*edgeSoft*0.72;
+   a*=vFade;
+   if(a<0.02)discard;
+   gl_FragColor=vec4(col,clamp(a,0.0,0.70));
+  }`
+ })
+
+ // 校验浪花完整包络（中心 + 左右翼端）均在方形水体安全界内且位于水体之上，杜绝戳出断面或硬切石墙
+ function waveInWater(bx,bz,ang,s,minDepth){
+  const cs=cos(ang),sn=sin(ang)
+  for(const u of [-0.44*s,-0.22*s,0,0.22*s,0.44*s]){
+   const wx=bx+u*cs,wz=bz-u*sn
+   if(abs(wx)>6.32||abs(wz)>6.32)return false
+   if(SEA_LEVEL-coastTerrain(wx,wz).y<minDepth)return false
+  }
+  return true
+ }
+
+ // 1) 外海精选 20 朵轻盈卷曲白浪花（严守边界内缩与最小间距 >= 0.96m，留出大片清澈松石蓝—钴蓝呼吸感）
+ const waveAItems=[]
+ for(let tries=0;tries<2200&&waveAItems.length<20;tries++){
+  const bx=rnd()*12.2-6.1,bz=rnd()*12.2-6.1
+  const s=.54+rnd()*.30
+  const ang=atan2(bx,bz)
+  if(calcHarbor(bx,bz)>0.18||!waveInWater(bx,bz,ang,s,0.12))continue
+  if(waveAItems.some(w=>hypot(w.x-bx,w.z-bz)<0.96))continue
+  waveAItems.push({x:bx,z:bz,ang,s,period:2.6+rnd()*1.2,phase:rnd()*TAU})
+ }
+
+ // 2) 外海拍礁/拍岸浪花冠（外推至礁石迎浪外缘与护堤外侧，严格检验翼端不切墙不戳断面）
+ const waveBItems=[]
+ for(const rf of REEF_CLUSTERS){
+  if(calcHarbor(rf.x,rf.z)>0.45)continue
+  const outAng=atan2(rf.x,rf.z)
+  for(let k=0;k<3;k++){
+   const ang=outAng+(k-1)*.85+(rnd()-.5)*.22
+   const s=.50+rnd()*.24
+   const rr=rf.r*1.16+rnd()*.14
+   const bx=rf.x+sin(ang)*rr,bz=rf.z+cos(ang)*rr
+   const ry=atan2(bx-rf.x,bz-rf.z)
+   if(!waveInWater(bx,bz,ry,s,0.03))continue
+   waveBItems.push({kind:'reef',x:bx,z:bz,ang:ry,s,period:2.1+rnd()*1.0,phase:rnd()*TAU})
+  }
+ }
+ // 桥墩/外海护堤外侧精选拍岸浪花（严守完整包络不入墙、不出水界）
+ for(const a of [0.16,0.52,0.82,1.30,1.72,2.18,4.95,5.38]){
+  if(channelFactor(a)>.14)continue
+  const s=.50+rnd()*.22
+  const rr=pathRadius(a)+1.38
+  const bx=rr*sin(a),bz=rr*cos(a)
+  const ry=atan2(bx,bz)
+  if(!waveInWater(bx,bz,ry,s,0.04))continue
+  waveBItems.push({kind:'shore',x:bx,z:bz,ang:ry,s,period:2.2+rnd()*1.1,phase:rnd()*TAU})
+ }
+
+ const fadeA=new Float32Array(waveAItems.length)
+ waveAData.geo.setAttribute('aFade',new T.InstancedBufferAttribute(fadeA,1))
+ const waveAMesh=new T.InstancedMesh(waveAData.geo,makeFoamMat(waveAData.maxY),waveAItems.length)
+ waveAMesh.name='coast-wave-a'
+ waveAMesh.frustumCulled=false
+ waveAMesh.renderOrder=5
+ root.add(waveAMesh)
+
+ const fadeB=new Float32Array(waveBItems.length)
+ waveBData.geo.setAttribute('aFade',new T.InstancedBufferAttribute(fadeB,1))
+ const waveBMesh=new T.InstancedMesh(waveBData.geo,makeFoamMat(waveBData.maxY),waveBItems.length)
+ waveBMesh.name='coast-wave-b'
+ waveBMesh.frustumCulled=false
+ waveBMesh.renderOrder=5
+ root.add(waveBMesh)
+
+ // 3) 水面月牙形碎泡沫拖尾（去除规整青白圆碟/荷包蛋，改为沿 -Z 方向衰减打散的有机水纹）
+ const allHalos=[...waveAItems,...waveBItems]
+ const haloGeo=new T.PlaneGeometry(1,1).rotateX(-PI/2)
+ const fadeHalo=new Float32Array(allHalos.length)
+ haloGeo.setAttribute('aFade',new T.InstancedBufferAttribute(fadeHalo,1))
+ const haloMat=new T.ShaderMaterial({
+  clipping:true,
+  transparent:true,
+  depthWrite:false,
+  side:T.DoubleSide,
+  uniforms:{uClock:seaClock},
+  vertexShader:`#include <clipping_planes_pars_vertex>
+  attribute float aFade;
+  varying vec2 vUv;
+  varying float vFade;
+  void main(){
+   vUv=uv;vFade=aFade;
+   vec4 lp=vec4(position,1.0);
+   #ifdef USE_INSTANCING
+    lp=instanceMatrix*lp;
+   #endif
+   vec4 mvPosition=viewMatrix*modelMatrix*lp;
+   #include <clipping_planes_vertex>
+   gl_Position=projectionMatrix*mvPosition;
+  }`,
+  fragmentShader:`#include <clipping_planes_pars_fragment>
+  uniform float uClock;
+  varying vec2 vUv;
+  varying float vFade;
+  void main(){
+   #include <clipping_planes_fragment>
+   vec2 p=(vUv-0.5)*2.0;
+   // 沿局部 +Z 后方拖出轻盈弯曲月牙尾沫，无闭合外环
+   float curve=p.x*p.x*0.65;
+   float front=p.y+0.12-curve;
+   float wake=smoothstep(-0.85,-0.15,front)*(1.0-smoothstep(0.0,0.48,front));
+   float width=1.0-smoothstep(0.22,0.92,abs(p.x));
+   float n=0.5+0.5*sin(p.x*11.5+p.y*9.0+uClock*1.2)*cos(p.x*7.2-p.y*13.0-uClock*0.9);
+   float lace=smoothstep(0.32,0.78,n);
+   float alpha=wake*width*lace*0.26*vFade;
+   if(alpha<0.015)discard;
+   vec3 col=mix(vec3(0.45,0.92,0.92),vec3(0.96,1.0,1.0),smoothstep(0.0,0.55,wake*lace));
+   gl_FragColor=vec4(col,clamp(alpha,0.0,0.28));
+  }`
+ })
+ const haloMesh=new T.InstancedMesh(haloGeo,haloMat,allHalos.length)
+ haloMesh.name='coast-wave-halos'
+ haloMesh.frustumCulled=false
+ haloMesh.renderOrder=4
+ root.add(haloMesh)
+
+ // 4) 撞礁浪花同步跃起的细腻晶亮小水珠（支持裁剪平面）
+ const dropBlossoms=waveBItems.filter(b=>b.kind==='reef')
+ const dropsPer=3
+ const dropMat=new T.MeshBasicMaterial({color:0xf4fdff,transparent:true,opacity:0.88,clippingPlanes:[]})
+ const dropMesh=new T.InstancedMesh(new T.SphereGeometry(1,7,6),dropMat,dropBlossoms.length*dropsPer)
+ dropMesh.name='coast-spray-drops'
+ dropMesh.frustumCulled=false
+ dropMesh.renderOrder=6
+ root.add(dropMesh)
+ const oSpray=new T.Object3D()
+
  return t=>{
   seaClock.value=t
   // 帆船沿港湾柔缓游弋与摇摆
@@ -1145,5 +1469,84 @@ export function coast(root,_baseHeight,rnd,edgeFn){
   }
   // 灯塔暖光轻柔脉动
   lanternMat.emissiveIntensity=1.0+.35*sin(t*1.9)
+
+  // 更新外海卷曲白浪花（顺势抬升 -> 向前微倾卷曲 -> 柔和溶回海面）
+  for(let i=0;i<waveAItems.length;i++){
+   const b=waveAItems[i]
+   const life=((t/b.period+b.phase/TAU)%1+1)%1
+   const bloom=sin(life*PI)
+   const fade=pow(bloom,0.65)
+   const scX=b.s*(0.82+0.34*bloom)
+   const scY=b.s*(0.16+0.56*pow(bloom,0.78))
+   const scZ=b.s*(0.72+0.32*bloom)
+   const drift=(life-.5)*0.42
+   oSpray.position.set(b.x-sin(b.ang)*drift,SEA_LEVEL-0.012+0.022*bloom,b.z-cos(b.ang)*drift)
+   oSpray.rotation.set(-0.14*(life-0.35),b.ang,0)
+   oSpray.scale.set(scX,scY,scZ)
+   oSpray.updateMatrix()
+   waveAMesh.setMatrixAt(i,oSpray.matrix)
+   fadeA[i]=fade
+
+   // 同步水面淡雅羽化泡沫光晕
+   const hSc=b.s*(0.78+0.44*life)
+   oSpray.position.set(b.x-sin(b.ang)*(drift*0.85),SEA_LEVEL+0.022,b.z-cos(b.ang)*(drift*0.85))
+   oSpray.rotation.set(0,b.ang,0)
+   oSpray.scale.set(hSc*1.08,1,hSc*0.72)
+   oSpray.updateMatrix()
+   haloMesh.setMatrixAt(i,oSpray.matrix)
+   fadeHalo[i]=bloom*0.65
+  }
+  waveAMesh.instanceMatrix.needsUpdate=true
+  waveAData.geo.attributes.aFade.needsUpdate=true
+
+  // 更新拍礁/拍岸飞卷浪花冠
+  const hOff=waveAItems.length
+  for(let i=0;i<waveBItems.length;i++){
+   const b=waveBItems[i]
+   const life=((t/b.period+b.phase/TAU)%1+1)%1
+   const bloom=sin(life*PI)
+   const fade=pow(bloom,0.58)
+   const scX=b.s*(0.80+0.30*bloom)
+   const scY=b.s*(0.18+0.64*pow(bloom,0.72))
+   const scZ=b.s*(0.74+0.30*bloom)
+   const drift=(life-.5)*0.18
+   oSpray.position.set(b.x-sin(b.ang)*drift,SEA_LEVEL-0.010+0.028*bloom,b.z-cos(b.ang)*drift)
+   oSpray.rotation.set(-0.18*(life-0.25),b.ang,0)
+   oSpray.scale.set(scX,scY,scZ)
+   oSpray.updateMatrix()
+   waveBMesh.setMatrixAt(i,oSpray.matrix)
+   fadeB[i]=fade
+
+   const hSc=b.s*(0.78+0.42*life)
+   oSpray.position.set(b.x-sin(b.ang)*(drift*0.7),SEA_LEVEL+0.024,b.z-cos(b.ang)*(drift*0.7))
+   oSpray.rotation.set(0,b.ang,0)
+   oSpray.scale.set(hSc*0.96,1,hSc*0.72)
+   oSpray.updateMatrix()
+   haloMesh.setMatrixAt(hOff+i,oSpray.matrix)
+   fadeHalo[hOff+i]=bloom*0.72
+  }
+  waveBMesh.instanceMatrix.needsUpdate=true
+  waveBData.geo.attributes.aFade.needsUpdate=true
+  haloMesh.instanceMatrix.needsUpdate=true
+  haloGeo.attributes.aFade.needsUpdate=true
+
+  // 更新撞礁飞溅的细腻小水珠
+  for(let i=0;i<dropBlossoms.length;i++){
+   const b=dropBlossoms[i]
+   const life=((t/b.period+b.phase/TAU)%1+1)%1
+   for(let k=0;k<dropsPer;k++){
+    const f=((life*1.2+k*.22)%1+1)%1
+    const arc=sin(f*PI)
+    const ang=b.ang+PI+(k-0.5)*.78
+    const dist=.06+f*.24
+    const sz=.020*b.s*arc
+    oSpray.position.set(b.x+sin(ang)*dist,SEA_LEVEL+.06+arc*(.22+k*.06)*b.s,b.z+cos(ang)*dist)
+    oSpray.rotation.set(0,0,0)
+    oSpray.scale.setScalar(max(.001,sz))
+    oSpray.updateMatrix()
+    dropMesh.setMatrixAt(i*dropsPer+k,oSpray.matrix)
+   }
+  }
+  dropMesh.instanceMatrix.needsUpdate=true
  }
 }

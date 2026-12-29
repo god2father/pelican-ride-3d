@@ -1,16 +1,23 @@
 import * as T from 'three'
-export function photography(r,scene,cam,bike){
- const target=new T.WebGLRenderTarget(1,1,{depthTexture:new T.DepthTexture(1,1),type:r.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType})
+export function photography(r,scene,cam){
+ const target=new T.WebGLRenderTarget(1,1,{
+  depthTexture:new T.DepthTexture(1,1),
+  type:r.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType,
+  samples:r.capabilities.isWebGL2?4:0
+ })
  const wipe={value:1},before={value:new T.Color()},after={value:new T.Color()}
  const plane=new T.Scene(),eye=new T.OrthographicCamera(-1,1,1,-1,0,1),size=new T.Vector2()
- const focus={value:20}
+ const near={value:cam.near},far={value:cam.far}
  plane.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({
- uniforms:{wipe,before,after,photo:{value:target.texture},depthMap:{value:target.depthTexture},resolution:{value:size},focus},
+ uniforms:{wipe,before,after,photo:{value:target.texture},depthMap:{value:target.depthTexture},resolution:{value:size},near,far},
  vertexShader:'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
  fragmentShader:`
- varying vec2 v;uniform sampler2D photo,depthMap;uniform vec2 resolution;uniform float focus;
- uniform float wipe;uniform vec3 before,after;
- float depth(sampler2D depthMap,vec2 p){return 10./(100.-texture2D(depthMap,p).r*99.9);}
+ varying vec2 v;uniform sampler2D photo,depthMap;uniform vec2 resolution;
+ uniform float wipe,near,far;uniform vec3 before,after;
+ float depth(sampler2D depthMap,vec2 p){
+  float z=texture2D(depthMap,p).r;
+  return (near*far)/(far-z*(far-near));
+ }
  vec3 grade(sampler2D photo,sampler2D depthMap,vec3 bg){
  vec4 base=texture2D(photo,v);if(base.a<.001)return bg;
  float z=depth(depthMap,v),occlusion=0.;
@@ -33,12 +40,10 @@ export function photography(r,scene,cam,bike){
  #include <colorspace_fragment>
  }`
  })))
- const point=new T.Vector3()
  return tr=>{
   r.getDrawingBufferSize(size);target.setSize(size.x,size.y)
-  cam.updateMatrixWorld();focus.value=-point.copy(bike.position).applyMatrix4(cam.matrixWorldInverse).z
+  near.value=cam.near;far.value=cam.far
   wipe.value=tr.progress;before.value.set(tr.old);after.value.set(tr.next)
-
   r.setRenderTarget(target);r.render(scene,cam);r.setRenderTarget(null);r.render(plane,eye)
  }
 }

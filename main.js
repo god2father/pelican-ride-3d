@@ -4,7 +4,7 @@ const $=s=>document.querySelector(s),r=new T.WebGLRenderer({canvas:$('canvas'),a
 r.localClippingEnabled=true;r.setPixelRatio(Math.min(devicePixelRatio,1.5));r.shadowMap.enabled=true;r.shadowMap.type=T.PCFSoftShadowMap
 scene.background=new T.Color(0x99dbfa);scene.fog=new T.FogExp2(0xbdeaff,.036)
 cam.position.set(4,3.6,10);ctrl.target.set(0,2.4,0);ctrl.enablePan=false;ctrl.maxPolarAngle=1.56;ctrl.minDistance=6;ctrl.maxDistance=17;ctrl.enableDamping=true
-window.onresize=()=>{cam.aspect=innerWidth/innerHeight;cam.fov=Math.max(39,2*Math.atan(.41/cam.aspect)*57.3);cam.updateProjectionMatrix();r.setSize(innerWidth,innerHeight,false)};window.onresize()
+window.onresize=()=>{cam.aspect=innerWidth/innerHeight;cam.fov=cam.aspect<1?Math.min(58,Math.max(42,2*Math.atan(.36/cam.aspect)*57.3)):Math.max(39,2*Math.atan(.41/cam.aspect)*57.3);cam.updateProjectionMatrix();r.setSize(innerWidth,innerHeight,false)};window.onresize()
 scene.add(new T.HemisphereLight(0xfffaff,0xffdfca,1.85))
 let sun=new T.DirectionalLight(0xffefd2,2.25);sun.position.set(5,9,4);sun.castShadow=true;sun.shadow.mapSize.set(1536,1536);sun.shadow.normalBias=.018;scene.add(sun)
 const N=0x15283e,W=0xfffaf0,R=0xe42a20,Y=0xff9412,S=0x9abac9,V=(...a)=>new T.Vector3(...a)
@@ -76,7 +76,7 @@ const render=photography(r,scene,cam,bike)
 let t=0,run=true,audio
 $('input').oninput=e=>$('output').value=e.target.value+' km/h'
 $('#play').onclick=function(){run=!run;this.textContent=run?'Ⅱ':'▶';this.ariaLabel=run?'暂停':'继续'}
-$('#bell').onclick=()=>{audio??=new AudioContext();for(let i of [0,.14]){let o=audio.createOscillator(),g=audio.createGain(),n=audio.currentTime+i;o.frequency.value=i?1520:1890;g.gain.setValueAtTime(.13,n);g.gain.exponentialRampToValueAtTime(.0001,n+.8);o.connect(g).connect(audio.destination);o.start(n);o.stop(n+.81)}}
+$('#bell').onclick=()=>{try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(!AC)return;audio??=new AC();if(audio.state==='suspended')audio.resume().catch(()=>{});for(let i of [0,.14]){let o=audio.createOscillator(),g=audio.createGain(),n=audio.currentTime+i;o.frequency.value=i?1520:1890;g.gain.setValueAtTime(.13,n);g.gain.exponentialRampToValueAtTime(.0001,n+.8);o.connect(g).connect(audio.destination);o.start(n);o.stop(n+.81)}}catch{}}
 let clock=new T.Clock()
 const _qs=new URLSearchParams(location.search)
 const _bench=_qs.get('bench')

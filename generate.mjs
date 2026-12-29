@@ -1,20 +1,131 @@
 import {exportMesh} from 'sculta-3d'
 import {writeFile} from 'node:fs/promises'
+import {pathToFileURL} from 'node:url'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {Box3,Vector3} from 'three'
+
 function pattern(n,r){
  return Array.from({length:n},(_,i)=>{
- const a=2*Math.PI*i/n
- return '('+(r*Math.cos(a)).toFixed(6)+','+(r*Math.sin(a)).toFixed(6)+',0)'
+  const a=2*Math.PI*i/n
+  return '('+(r*Math.cos(a)).toFixed(6)+','+(r*Math.sin(a)).toFixed(6)+',0)'
  }).join(',')
 }
-const model=`ring = cyl(0.28,0.036)
- | cut(cyl(0.044,0.1))
- | cut(cyl(0.064,0.1), at=[${pattern(6,.153)}])
- | cut(cyl(0.023,0.1), at=[${pattern(24,.286)}])`
-const bytes=Uint8Array.from(await exportMesh(model,'glb',{strict:true}))
-const {scene}=await new GLTFLoader().parseAsync(bytes.buffer,'')
-const size=new Box3().setFromObject(scene).getSize(new Vector3())
-console.log(bytes.length,size)
-if(![size.x,size.y,size.z].sort().every((x,i)=>Math.abs(x-[.036,.56,.56][i])<.01))throw Error('Invalid ring dimensions')
-await writeFile('chainring.glb',bytes)
+
+// 2. Sculta 雕塑两款一体成型「一朵朵」立体浪花模型（Z-up，导出 GLB 自动转 Y-up）
+// 朝向约定（Z-up）：浪花沿 +Y 向前拱卷并垂落浪唇（导出 GLB 转 Y-up 后对应 -Z，coast.js 中局部 -Z 朝向岸边/迎浪翻涌）
+// 核心雕塑技法：在 (y, z) 截面绘制经典葛饰北斋式 C 形空心卷浪轮廓 -> 沿 X 轴多段缩放+弧弯 loft（翼端渐消入海）-> subsurf 圆润平滑
+// 无 remesh 锯齿、无手指爪、无雪球拼装、无龟壳斜坡，纯正一体流线浪花雕塑！
+export const waveAModel=`
+_prof = [
+ (-0.17, 0.00), (-0.12, 0.055), (-0.06, 0.132), (0.01, 0.195),
+ (0.09, 0.228), (0.165, 0.220), (0.215, 0.175), (0.228, 0.122),
+ (0.198, 0.096), (0.172, 0.126), (0.132, 0.158), (0.075, 0.156),
+ (0.025, 0.118), (-0.015, 0.062), (-0.032, 0.00)
+]
+_w_slices = [
+ (-0.50, 0.18, -0.14, 0.12),
+ (-0.39, 0.56, -0.06, 0.50),
+ (-0.24, 0.88,  0.02, 0.84),
+ (-0.08, 1.06,  0.06, 1.04),
+ ( 0.06, 0.94,  0.05, 0.88),
+ ( 0.21, 0.78,  0.01, 0.72),
+ ( 0.36, 0.48, -0.06, 0.42),
+ ( 0.48, 0.16, -0.14, 0.10)
+]
+wave_a = loft([
+ (x, [(py * sw + dy, pz * sh) for (py, pz) in _prof])
+ for (x, sw, dy, sh) in _w_slices
+], exact=true)
+ | rot(90, 0, 0)
+ | rot(0, 0, 90)
+ | subsurf(levels=1, crease=false)
+ | smooth(78)
+ | align(z, min, 0)
+`
+
+// 款 B：拍礁/拍岸飞卷浪花冠（窄身弧弯三峰 C 形卷浪，清晰勾勒浪唇下卷与舒展浪谷）
+export const waveBModel=`
+_prof_b = [
+ (-0.16, 0.00), (-0.115, 0.072), (-0.055, 0.170), (0.015, 0.258),
+ (0.095, 0.305), (0.175, 0.296), (0.232, 0.235), (0.246, 0.164),
+ (0.212, 0.130), (0.182, 0.168), (0.138, 0.214), (0.078, 0.210),
+ (0.022, 0.156), (-0.018, 0.078), (-0.036, 0.00)
+]
+_b_slices = [
+ (-0.46, 0.20, -0.13, 0.14),
+ (-0.36, 0.56, -0.05, 0.52),
+ (-0.24, 0.88,  0.01, 0.86),
+ (-0.13, 0.84,  0.02, 0.78),
+ (-0.01, 1.06,  0.05, 1.08),
+ ( 0.11, 0.94,  0.03, 0.92),
+ ( 0.22, 0.76,  0.00, 0.68),
+ ( 0.33, 0.72, -0.01, 0.62),
+ ( 0.42, 0.42, -0.07, 0.34),
+ ( 0.48, 0.18, -0.14, 0.12)
+]
+wave_b = loft([
+ (x, [(py * sw + dy, pz * sh) for (py, pz) in _prof_b])
+ for (x, sw, dy, sh) in _b_slices
+], exact=true)
+ | rot(90, 0, 0)
+ | rot(0, 0, 90)
+ | subsurf(levels=1, crease=false)
+ | smooth(78)
+ | align(z, min, 0)
+`
+
+async function buildWaveMesh(name,model){
+ const bytes=Uint8Array.from(await exportMesh(model,'glb',{strict:false}))
+ const {scene}=await new GLTFLoader().parseAsync(bytes.buffer,'')
+ let pos=[],nrm=[],idx=[],offset=0
+ scene.updateMatrixWorld(true)
+ scene.traverse(m=>{
+  if(!m.isMesh)return
+  const g=m.geometry
+  const p=g.attributes.position,n=g.attributes.normal
+  const v=new Vector3()
+  for(let i=0;i<p.count;i++){
+   v.fromBufferAttribute(p,i).applyMatrix4(m.matrixWorld)
+   pos.push(+v.x.toFixed(4),+v.y.toFixed(4),+v.z.toFixed(4))
+   if(n)nrm.push(+n.getX(i).toFixed(4),+n.getY(i).toFixed(4),+n.getZ(i).toFixed(4))
+  }
+  if(g.index){
+   for(let i=0;i<g.index.count;i++)idx.push(g.index.getX(i)+offset)
+  }else{
+   for(let i=0;i<p.count;i++)idx.push(i+offset)
+  }
+  offset+=p.count
+ })
+ const box=new Box3().setFromObject(scene)
+ const size=box.getSize(new Vector3())
+ console.log(name,bytes.length,'bytes','verts:',pos.length/3,'tris:',idx.length/3,'minY:',box.min.y.toFixed(4),'maxY:',box.max.y.toFixed(4),'size:',size)
+ await writeFile(name,bytes)
+ return {pos,nrm,idx,maxY:+box.max.y.toFixed(4)}
+}
+
+async function main(){
+ // 1. Sculta 生成自行车牙盘（保留既有流程）
+ const ringModel=`ring = cyl(0.28,0.036)
+  | cut(cyl(0.044,0.1))
+  | cut(cyl(0.064,0.1), at=[${pattern(6,.153)}])
+  | cut(cyl(0.023,0.1), at=[${pattern(24,.286)}])`
+ const ringBytes=Uint8Array.from(await exportMesh(ringModel,'glb',{strict:true}))
+ const {scene:ringScene}=await new GLTFLoader().parseAsync(ringBytes.buffer,'')
+ const ringSize=new Box3().setFromObject(ringScene).getSize(new Vector3())
+ console.log('chainring.glb',ringBytes.length,ringSize)
+ if(![ringSize.x,ringSize.y,ringSize.z].sort().every((x,i)=>Math.abs(x-[.036,.56,.56][i])<.01))throw Error('Invalid ring dimensions')
+ await writeFile('chainring.glb',ringBytes)
+
+ const waveA=await buildWaveMesh('wave_crest_a.glb',waveAModel)
+ const waveB=await buildWaveMesh('wave_crest_b.glb',waveBModel)
+ const jsOut=`// Auto-generated by generate.mjs via sculta-3d (Rust/WASM). Do not edit manually.
+export const WAVE_A=${JSON.stringify(waveA)}
+export const WAVE_B=${JSON.stringify(waveB)}
+`
+ await writeFile('wave_meshes.js',jsOut)
+ console.log('wave_meshes.js written:',jsOut.length,'chars')
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ await main()
+}
